@@ -9,9 +9,14 @@ ARCH="x86_64"
 APPDIR="$ROOT_DIR/AppDir"
 OUT_APPIMAGE="$ROOT_DIR/giertka-${VERSION}-${ARCH}.AppImage"
 
+CARGO_FLAGS=(--release)
+if [ "${OFFLINE:-1}" = "1" ]; then
+    CARGO_FLAGS+=(--offline)
+fi
+
 echo "==> Budowanie giertka v${VERSION} (${ARCH}, release)..."
-cargo build --release --offline --bin giertka
-cargo build --release --offline --no-default-features --bin giertka-server
+cargo build "${CARGO_FLAGS[@]}" --bin giertka
+cargo build "${CARGO_FLAGS[@]}" --no-default-features --bin giertka-server
 
 echo "==> Przygotowanie struktury AppDir..."
 rm -rf "$APPDIR"

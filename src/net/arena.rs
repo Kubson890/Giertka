@@ -10,10 +10,16 @@ use super::config::{
     MatchMode, ServerConfig,
 };
 use super::protocol::*;
-use crate::game::{MoverPhase, MoverRuntime, WeaponKind};
+use crate::game::{
+    find_liquid_at, DestructibleRuntime, EnemyAiState, EnemyRuntime, MoverPhase, MoverRuntime,
+    WeaponKind,
+};
 use crate::level::textures::TextureKind;
-use crate::level::{Block, Level, MoverKind, PickupKind};
-use crate::physics::{overlaps_world, ray_aabb, raycast_solid_blocks, Player, PlayerInput};
+use crate::level::{Block, DestructibleKind, EnemyKind, Level, MoverKind, PickupKind};
+use crate::physics::{
+    overlaps_world, ray_aabb, raycast_solid_blocks, resolve_overlaps, step_slide_move,
+    sweep_world, Player, PlayerInput,
+};
 
 pub const SERVER_TICK_HZ: f32 = 60.0;
 const CLIENT_TIMEOUT_SECS: f32 = 15.0;
@@ -77,6 +83,8 @@ pub struct ServerPlayer {
     pub model_hash: u64,
     pub model_bytes: usize,
     pub model_name: String,
+    pub wanted_model_hash: u64,
+    pub model_retry_timer: f32,
     pub last_input: ClientInputPacket,
     pub prev_use_held: bool,
     pub last_heard_secs: f32,
@@ -114,6 +122,8 @@ pub struct ArenaServer {
     pub players: HashMap<u32, ServerPlayer>,
     pub addr_to_id: HashMap<SocketAddr, u32>,
     pub pickups: Vec<ArenaPickupState>,
+    pub destructibles: Vec<DestructibleRuntime>,
+    pub enemies: Vec<EnemyRuntime>,
     pub movers: Vec<MoverRuntime>,
     pub projectiles: Vec<ArenaProjectile>,
     pub recent_events: VecDeque<(f32, NetEvent)>,
@@ -163,6 +173,8 @@ impl ArenaServer {
             players: HashMap::new(),
             addr_to_id: HashMap::new(),
             pickups: Vec::new(),
+            destructibles: Vec::new(),
+            enemies: Vec::new(),
             movers: Vec::new(),
             projectiles: Vec::new(),
             recent_events: VecDeque::new(),
@@ -258,6 +270,52 @@ impl ArenaServer {
                 respawn_timer: 0.0,
             })
             .collect();
+        self.destructibles = self
+            .level
+            .destructibles
+            .iter()
+            .cloned()
+            .map(|def| DestructibleRuntime {
+                hp: def.kind.max_hp(),
+                def,
+                alive: true,
+                hit_flash: 0.0,
+            })
+            .collect();
+        self.enemies = self
+            .level
+            .enemies
+            .iter()
+            .map(|sp| {
+                let pos = Vec3::from_array(sp.position);
+                let liquid = if sp.kind == EnemyKind::Titan {
+                    find_liquid_at(pos + Vec3::Y * 0.4, &self.level.blocks)
+                } else {
+                    None
+                };
+                EnemyRuntime {
+                    id: sp.id,
+                    kind: sp.kind,
+                    position: pos,
+                    velocity: Vec3::ZERO,
+                    knockback: Vec3::ZERO,
+                    yaw: sp.yaw,
+                    hp: sp.kind.max_hp(),
+                    ai_state: EnemyAiState::Patrol,
+                    patrol_origin: pos,
+                    patrol_dir: 1.0,
+                    attack_cooldown: 0.5,
+                    attack_anim_timer: 0.0,
+                    hit_flash: 0.0,
+                    walk_phase: 0.0,
+                    alive: true,
+                    emerge_progress: if liquid.is_some() { 0.0 } else { 1.0 },
+                    in_liquid_tex: liquid.map(|(_, tex)| tex),
+                    liquid_surface_y: liquid.map(|(y, _)| y).unwrap_or(pos.y),
+                    ripple_timer: 0.25,
+                }
+            })
+            .collect();
         self.projectiles.clear();
         self.match_state = MatchState::Playing;
         self.time_remaining = self.config.time_limit_secs;
@@ -305,6 +363,11 @@ impl ArenaServer {
             for p in self.players.values() {
                 if p.id != exclude_id && p.alive {
                     min_d2 = min_d2.min(p.player.center.distance_squared(pos));
+                }
+            }
+            for e in &self.enemies {
+                if e.alive {
+                    min_d2 = min_d2.min(e.center().distance_squared(pos));
                 }
             }
             if min_d2 > best_min_d2 {
@@ -576,6 +639,8 @@ impl ArenaServer {
                     if let Some(sp) = self.players.get_mut(&existing_id) {
                         sp.last_heard_secs = self.server_time;
                         if accepts_model {
+                            sp.wanted_model_hash = model_hash;
+                            sp.model_retry_timer = 0.25;
                             if let Some(cached) = self.custom_models.get(&model_hash) {
                                 sp.model_hash = model_hash;
                                 sp.model_bytes = cached.bundle.len();
@@ -586,6 +651,7 @@ impl ArenaServer {
                                 out.push((addr, ServerMsg::RequestModelUpload { model_hash }));
                             }
                         } else {
+                            sp.wanted_model_hash = 0;
                             sp.model_hash = 0;
                             sp.model_bytes = 0;
                         }
@@ -686,6 +752,8 @@ impl ArenaServer {
                     model_hash: assigned_hash,
                     model_bytes: assigned_bytes,
                     model_name: assigned_name,
+                    wanted_model_hash: if accepts_model { model_hash } else { 0 },
+                    model_retry_timer: 0.25,
                     last_input: dummy_input,
                     prev_use_held: false,
                     last_heard_secs: self.server_time,
@@ -785,8 +853,8 @@ impl ArenaServer {
                                 bundle,
                             },
                         );
-                        if let Some(&pid) = self.addr_to_id.get(&addr) {
-                            if let Some(sp) = self.players.get_mut(&pid) {
+                        for sp in self.players.values_mut() {
+                            if sp.wanted_model_hash == model_hash {
                                 sp.model_hash = model_hash;
                                 sp.model_bytes = len;
                                 sp.model_name = cname.clone();
@@ -996,10 +1064,61 @@ impl ArenaServer {
             }
         }
 
-        // Build full solid world slice (level blocks + mover blocks)
-        let mut all_solid = self.level_blocks_static.clone();
+        // Build solid world geometry (walls+movers for weapon wall tests, + destructibles for player movement)
+        let mut all_walls_and_movers = self.level_blocks_static.clone();
         for m in &self.movers {
-            all_solid.push(m.as_block());
+            all_walls_and_movers.push(m.as_block());
+        }
+        let mut all_solid = all_walls_and_movers.clone();
+        for d in &self.destructibles {
+            if d.alive {
+                all_solid.push(d.as_block());
+            }
+        }
+
+        // 1b. Retry incomplete custom model uploads cleanly over WAN UDP
+        let mut extra_msgs: Vec<(SocketAddr, ServerMsg)> = Vec::new();
+        if self.config.allow_custom_models {
+            for sp in self.players.values_mut() {
+                if sp.wanted_model_hash == 0 || sp.model_hash == sp.wanted_model_hash {
+                    continue;
+                }
+                if let Some(cached) = self.custom_models.get(&sp.wanted_model_hash) {
+                    sp.model_hash = sp.wanted_model_hash;
+                    sp.model_bytes = cached.bundle.len();
+                    sp.model_name = cached.name.clone();
+                    continue;
+                }
+                sp.model_retry_timer -= dt;
+                if sp.model_retry_timer <= 0.0 {
+                    sp.model_retry_timer = 0.25;
+                    if let Some(pending) = self.pending_model_uploads.get(&sp.wanted_model_hash) {
+                        if pending.total_len > 0 {
+                            let missing: Vec<usize> = (0..pending.total_len)
+                                .step_by(MODEL_CHUNK_SIZE)
+                                .filter(|off| !pending.chunks.contains_key(off))
+                                .take(12)
+                                .collect();
+                            if !missing.is_empty() {
+                                extra_msgs.push((
+                                    sp.addr,
+                                    ServerMsg::RequestModelUploadChunks {
+                                        model_hash: sp.wanted_model_hash,
+                                        offsets: missing,
+                                    },
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+                    extra_msgs.push((
+                        sp.addr,
+                        ServerMsg::RequestModelUpload {
+                            model_hash: sp.wanted_model_hash,
+                        },
+                    ));
+                }
+            }
         }
 
         // 2. Respawn pickups
@@ -1344,21 +1463,40 @@ impl ArenaServer {
                         let sx = self.next_rand() * 0.075;
                         let sy = self.next_rand() * 0.055;
                         let dir = (fwd + right_v * sx + up_v * sy).normalize_or(fwd);
-                        let (wall_t, wall_pt) = match raycast_solid_blocks(eye, dir, 90.0, &all_solid) {
-                            Some(hit) => (hit.distance, hit.point),
-                            None => (90.0, eye + dir * 90.0),
-                        };
-                        if let Some((target_id, hit_t, _)) =
-                            self.raycast_opponent(shooter_id, eye, dir, wall_t)
-                        {
+                        let (wall_t, wall_pt) =
+                            match raycast_solid_blocks(eye, dir, 90.0, &all_walls_and_movers) {
+                                Some(hit) => (hit.distance, hit.point),
+                                None => (90.0, eye + dir * 90.0),
+                            };
+                        let opp_hit = self.raycast_opponent(shooter_id, eye, dir, wall_t);
+                        let enemy_hit = self.raycast_enemy(eye, dir, wall_t);
+                        let destr_hit = self.raycast_destructible(eye, dir, wall_t);
+                        let opp_t = opp_hit.map(|h| h.1).unwrap_or(f32::MAX);
+                        let enemy_t = enemy_hit.map(|h| h.1).unwrap_or(f32::MAX);
+                        let destr_t = destr_hit.map(|h| h.1).unwrap_or(f32::MAX);
+                        if opp_t <= enemy_t && opp_t <= destr_t {
+                            if let Some((target_id, hit_t, _)) = opp_hit {
+                                last_end = eye + dir * hit_t;
+                                self.apply_damage_to_player(
+                                    target_id,
+                                    Some(shooter_id),
+                                    11 * mult,
+                                    dir * 2.2,
+                                    "Shotgun",
+                                );
+                            } else {
+                                last_end = wall_pt;
+                            }
+                        } else if enemy_t <= destr_t {
+                            if let Some((ei, hit_t, _)) = enemy_hit {
+                                last_end = eye + dir * hit_t;
+                                self.damage_enemy(ei, shooter_id, 11 * mult, dir * 2.2, "Shotgun");
+                            } else {
+                                last_end = wall_pt;
+                            }
+                        } else if let Some((di, hit_t, _)) = destr_hit {
                             last_end = eye + dir * hit_t;
-                            self.apply_damage_to_player(
-                                target_id,
-                                Some(shooter_id),
-                                11 * mult,
-                                dir * 2.2,
-                                "Shotgun",
-                            );
+                            self.damage_destructible(di, shooter_id, 12 * mult, 0);
                         } else {
                             last_end = wall_pt;
                         }
@@ -1408,10 +1546,11 @@ impl ArenaServer {
                     });
                 }
                 WeaponKind::Railgun => {
-                    let (wall_t, end_pt) = match raycast_solid_blocks(eye, fwd, 180.0, &all_solid) {
-                        Some(hit) => (hit.distance, hit.point),
-                        None => (180.0, eye + fwd * 180.0),
-                    };
+                    let (wall_t, end_pt) =
+                        match raycast_solid_blocks(eye, fwd, 180.0, &all_walls_and_movers) {
+                            Some(hit) => (hit.distance, hit.point),
+                            None => (180.0, eye + fwd * 180.0),
+                        };
                     let base_dmg = if self.config.mode == MatchMode::Instagib {
                         150
                     } else {
@@ -1428,6 +1567,16 @@ impl ArenaServer {
                             "Railgun",
                         );
                     }
+                    let mut dhits = self.raycast_all_destructibles(eye, fwd, wall_t);
+                    dhits.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    for (di, _) in dhits {
+                        self.damage_destructible(di, shooter_id, base_dmg * mult, 0);
+                    }
+                    let mut ehits = self.raycast_all_enemies(eye, fwd, wall_t);
+                    ehits.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    for (ei, _) in ehits {
+                        self.damage_enemy(ei, shooter_id, base_dmg * mult, fwd * 6.5, "Railgun");
+                    }
                     self.push_event(NetEventKind::Shot {
                         shooter_id,
                         weapon: 3,
@@ -1439,9 +1588,14 @@ impl ArenaServer {
             }
         }
 
+        // 3b. Step Monsters (AI, attacks, physics, Chthon liquid emerge)
+        self.step_enemies(dt, &all_walls_and_movers, &all_solid);
+
         // 4. Step Projectiles
         let mut explosions: Vec<(Vec3, u32, i32)> = Vec::new();
-        let mut nail_hits: Vec<(u32, u32, i32, Vec3)> = Vec::new();
+        let mut nail_hits: Vec<(u32, u32, i32, Vec3, &'static str)> = Vec::new();
+        let mut nail_enemy_hits: Vec<(usize, u32, i32, Vec3)> = Vec::new();
+        let mut nail_destr_hits: Vec<(usize, u32, i32)> = Vec::new();
         let mut pi = 0;
         while pi < self.projectiles.len() {
             self.projectiles[pi].ttl -= dt;
@@ -1451,6 +1605,7 @@ impl ArenaServer {
             }
             let pos = self.projectiles[pi].position;
             let vel = self.projectiles[pi].velocity;
+            let pr_kind = self.projectiles[pi].kind;
             let step = vel * dt;
             let step_len = step.length();
             let dir = if step_len > 1e-6 {
@@ -1459,29 +1614,70 @@ impl ArenaServer {
                 Vec3::NEG_Z
             };
 
-            let wall_hit = raycast_solid_blocks(pos, dir, step_len + 0.08, &all_solid);
+            let wall_hit =
+                raycast_solid_blocks(pos, dir, step_len + 0.08, &all_walls_and_movers);
             let owner = self.projectiles[pi].owner_id;
             let player_hit = self.raycast_opponent(owner, pos, dir, step_len + 0.14);
-
-            let (hit_point, hit_player_id) = match (wall_hit, player_hit) {
-                (Some(w), Some((pid, pt_d, pt_p))) => {
-                    if pt_d <= w.distance {
-                        (Some(pt_p), Some(pid))
-                    } else {
-                        (Some(w.point), None)
-                    }
-                }
-                (Some(w), None) => (Some(w.point), None),
-                (None, Some((pid, _, pt_p))) => (Some(pt_p), Some(pid)),
-                (None, None) => (None, None),
+            let is_enemy_proj = pr_kind == 2;
+            let enemy_hit = if is_enemy_proj {
+                None
+            } else {
+                self.raycast_enemy(pos, dir, step_len + 0.14)
             };
+            let destr_hit = if is_enemy_proj {
+                None
+            } else {
+                self.raycast_destructible(pos, dir, step_len + 0.12)
+            };
+
+            let mut best_t = f32::MAX;
+            let mut hit_point: Option<Vec3> = None;
+            let mut hit_player_id: Option<u32> = None;
+            let mut hit_enemy_idx: Option<usize> = None;
+            let mut hit_destr_idx: Option<usize> = None;
+
+            if let Some(w) = wall_hit {
+                best_t = w.distance;
+                hit_point = Some(w.point);
+            }
+            if let Some((pid, pt_d, pt_p)) = player_hit {
+                if pt_d <= best_t {
+                    best_t = pt_d;
+                    hit_point = Some(pt_p);
+                    hit_player_id = Some(pid);
+                    hit_enemy_idx = None;
+                    hit_destr_idx = None;
+                }
+            }
+            if let Some((ei, et_d, et_p)) = enemy_hit {
+                if et_d <= best_t {
+                    best_t = et_d;
+                    hit_point = Some(et_p);
+                    hit_player_id = None;
+                    hit_enemy_idx = Some(ei);
+                    hit_destr_idx = None;
+                }
+            }
+            if let Some((di, dt_d, dt_p)) = destr_hit {
+                if dt_d <= best_t {
+                    hit_point = Some(dt_p);
+                    hit_player_id = None;
+                    hit_enemy_idx = None;
+                    hit_destr_idx = Some(di);
+                }
+            }
 
             if let Some(hp) = hit_point {
                 let pr = self.projectiles.swap_remove(pi);
                 if pr.kind == 1 {
                     explosions.push((hp, pr.owner_id, pr.damage));
                 } else if let Some(tid) = hit_player_id {
-                    nail_hits.push((tid, pr.owner_id, pr.damage, dir * 2.0));
+                    let lbl = if pr.kind == 2 { "Potwór" } else { "Nailgun" };
+                    nail_hits.push((tid, pr.owner_id, pr.damage, dir * 2.0, lbl));
+                } else if let Some(ei) = hit_enemy_idx {
+                    nail_enemy_hits.push((ei, pr.owner_id, pr.damage, dir * 2.0));
+                } else if let Some(di) = hit_destr_idx {
+                    nail_destr_hits.push((di, pr.owner_id, pr.damage));
                 }
             } else {
                 self.projectiles[pi].position += step;
@@ -1489,45 +1685,19 @@ impl ArenaServer {
             }
         }
 
-        for (tid, oid, dmg, knock) in nail_hits {
-            self.apply_damage_to_player(tid, Some(oid), dmg, knock, "Nailgun");
+        for (tid, oid, dmg, knock, lbl) in nail_hits {
+            let opt_atk = (oid != 0).then_some(oid);
+            self.apply_damage_to_player(tid, opt_atk, dmg, knock, lbl);
+        }
+        for (ei, oid, dmg, knock) in nail_enemy_hits {
+            self.damage_enemy(ei, oid, dmg, knock, "Nailgun");
+        }
+        for (di, oid, dmg) in nail_destr_hits {
+            self.damage_destructible(di, oid, dmg, 0);
         }
 
         for (pos, owner_id, max_dmg) in explosions {
-            self.push_event(NetEventKind::Explosion { pos: pos.to_array() });
-            let radius = 4.2_f32;
-            let pids: Vec<u32> = self.players.keys().copied().collect();
-            for tid in pids {
-                let Some(tp) = self.players.get(&tid) else {
-                    continue;
-                };
-                if !tp.alive {
-                    continue;
-                }
-                let center = tp.player.center;
-                let dist = center.distance(pos);
-                if dist <= radius {
-                    let falloff = (1.0 - dist / radius).clamp(0.15, 1.0);
-                    let raw = (max_dmg as f32 * falloff).round() as i32;
-                    let dmg = if tid == owner_id {
-                        ((raw as f32) * 0.42).round() as i32
-                    } else {
-                        raw
-                    };
-                    let mut push = (center - pos + Vec3::Y * 0.55).normalize_or(Vec3::Y)
-                        * (11.5 * falloff);
-                    if tid == owner_id {
-                        push.y = push.y.max(8.5 * falloff);
-                    }
-                    self.apply_damage_to_player(
-                        tid,
-                        Some(owner_id),
-                        dmg,
-                        push,
-                        "Rocket Launcher",
-                    );
-                }
-            }
+            self.explode_at(pos, owner_id, max_dmg, "Rocket Launcher", 0);
         }
 
         // 5. Check frag/time limits -> Intermission
@@ -1563,7 +1733,508 @@ impl ArenaServer {
             self.log_line(win_msg);
         }
 
-        self.build_all_snapshots()
+        let mut out = self.build_all_snapshots();
+        out.extend(extra_msgs);
+        out
+    }
+
+    fn raycast_destructible(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_t: f32,
+    ) -> Option<(usize, f32, Vec3)> {
+        let mut best: Option<(usize, f32, Vec3)> = None;
+        let mut cur_t = max_t;
+        for (i, d) in self.destructibles.iter().enumerate() {
+            if !d.alive {
+                continue;
+            }
+            let (bmin, bmax) = d.bounds();
+            if let Some((t, _)) = ray_aabb(origin, dir, Vec3::from_array(bmin), Vec3::from_array(bmax), cur_t) {
+                cur_t = t;
+                best = Some((i, t, origin + dir * t));
+            }
+        }
+        best
+    }
+
+    fn raycast_all_destructibles(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        for (i, d) in self.destructibles.iter().enumerate() {
+            if !d.alive {
+                continue;
+            }
+            let (bmin, bmax) = d.bounds();
+            if let Some((t, _)) =
+                ray_aabb(origin, dir, Vec3::from_array(bmin), Vec3::from_array(bmax), max_t)
+            {
+                out.push((i, t));
+            }
+        }
+        out
+    }
+
+    fn damage_destructible(&mut self, idx: usize, owner_id: u32, damage: i32, depth: u8) {
+        if idx >= self.destructibles.len() || !self.destructibles[idx].alive || damage <= 0 {
+            return;
+        }
+        self.destructibles[idx].hp -= damage;
+        if self.destructibles[idx].hp <= 0 {
+            self.destructibles[idx].alive = false;
+            let center = self.destructibles[idx].center();
+            let kind = self.destructibles[idx].def.kind;
+            if kind == DestructibleKind::Barrel {
+                self.explode_at(center, owner_id, 95, "Wybuch beczki", depth);
+            }
+        }
+    }
+
+    fn explode_at(
+        &mut self,
+        pos: Vec3,
+        owner_id: u32,
+        max_dmg: i32,
+        weapon_label: &str,
+        depth: u8,
+    ) {
+        self.push_event(NetEventKind::Explosion { pos: pos.to_array() });
+        let radius = 4.2_f32;
+        let pids: Vec<u32> = self.players.keys().copied().collect();
+        for tid in pids {
+            let Some(tp) = self.players.get(&tid) else {
+                continue;
+            };
+            if !tp.alive {
+                continue;
+            }
+            let center = tp.player.center;
+            let dist = center.distance(pos);
+            if dist <= radius {
+                let falloff = (1.0 - dist / radius).clamp(0.15, 1.0);
+                let raw = (max_dmg as f32 * falloff).round() as i32;
+                let dmg = if tid == owner_id {
+                    ((raw as f32) * 0.42).round() as i32
+                } else {
+                    raw
+                };
+                let mut push = (center - pos + Vec3::Y * 0.55).normalize_or(Vec3::Y)
+                    * (11.5 * falloff);
+                if tid == owner_id {
+                    push.y = push.y.max(8.5 * falloff);
+                }
+                self.apply_damage_to_player(tid, (owner_id != 0).then_some(owner_id), dmg, push, weapon_label);
+            }
+        }
+        for ei in 0..self.enemies.len() {
+            if !self.enemies[ei].is_targetable() {
+                continue;
+            }
+            let ecenter = self.enemies[ei].center();
+            let dist = ecenter.distance(pos);
+            if dist <= radius {
+                let falloff = (1.0 - dist / radius).clamp(0.15, 1.0);
+                let dmg = ((max_dmg as f32 * falloff).round() as i32).max(1);
+                let push = (ecenter - pos + Vec3::Y * 0.45).normalize_or(Vec3::Y) * (9.0 * falloff);
+                self.damage_enemy(ei, owner_id, dmg, push, weapon_label);
+            }
+        }
+        if depth < 4 {
+            for di in 0..self.destructibles.len() {
+                if !self.destructibles[di].alive {
+                    continue;
+                }
+                let dcenter = self.destructibles[di].center();
+                let dist = dcenter.distance(pos);
+                if dist <= radius {
+                    let falloff = (1.0 - dist / radius).clamp(0.15, 1.0);
+                    let ddmg = (max_dmg as f32 * falloff).round().max(1.0) as i32;
+                    self.damage_destructible(di, owner_id, ddmg, depth + 1);
+                }
+            }
+        }
+    }
+
+    fn step_enemies(&mut self, dt: f32, los_blocks: &[Block], solid_blocks: &[Block]) {
+        if self.enemies.is_empty() {
+            return;
+        }
+        let targets: Vec<(u32, Vec3, Vec3)> = self
+            .players
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| (p.id, p.player.center, p.player.velocity))
+            .collect();
+
+        let mut melee_hits: Vec<(u32, i32, Vec3, &'static str)> = Vec::new();
+        let mut spawned_bolts: Vec<ArenaProjectile> = Vec::new();
+        let elapsed = self.server_time;
+
+        for enemy in &mut self.enemies {
+            if !enemy.alive {
+                continue;
+            }
+            enemy.hit_flash = (enemy.hit_flash - dt * 4.5).max(0.0);
+            enemy.attack_cooldown = (enemy.attack_cooldown - dt).max(0.0);
+            enemy.attack_anim_timer = (enemy.attack_anim_timer - dt).max(0.0);
+
+            if enemy.kind == EnemyKind::Titan {
+                if let Some((surf_y, ltex)) =
+                    find_liquid_at(enemy.position + Vec3::Y * 0.4, los_blocks)
+                {
+                    enemy.in_liquid_tex = Some(ltex);
+                    enemy.liquid_surface_y = surf_y;
+                }
+            }
+
+            let sight_origin = if enemy.kind == EnemyKind::Titan && enemy.in_liquid_tex.is_some() {
+                Vec3::new(
+                    enemy.position.x,
+                    enemy.liquid_surface_y + 0.95,
+                    enemy.position.z,
+                )
+            } else {
+                enemy.center() + Vec3::Y * 0.3
+            };
+
+            let mut chosen: Option<(u32, Vec3, Vec3, bool, f32)> = None;
+            let mut best_los_d = f32::MAX;
+            let mut best_any_d = f32::MAX;
+            let mut fallback_target: Option<(u32, Vec3, Vec3, f32)> = None;
+            for &(pid, pcenter, pvel) in &targets {
+                let to_sight = pcenter - sight_origin;
+                let ds = to_sight.length();
+                let los = ds < 26.0
+                    && raycast_solid_blocks(
+                        sight_origin,
+                        to_sight.normalize_or(Vec3::Z),
+                        ds,
+                        los_blocks,
+                    )
+                    .is_none();
+                let aggro = if enemy.kind == EnemyKind::Titan && enemy.in_liquid_tex.is_some() {
+                    (los && ds < 20.0) || ds < 11.5 || enemy.hit_flash > 0.05
+                } else {
+                    los
+                };
+                if aggro && ds < best_los_d {
+                    best_los_d = ds;
+                    chosen = Some((pid, pcenter, pvel, los, ds));
+                }
+                if ds < best_any_d {
+                    best_any_d = ds;
+                    fallback_target = Some((pid, pcenter, pvel, ds));
+                }
+            }
+
+            if chosen.is_some() {
+                enemy.ai_state = EnemyAiState::Chase;
+            }
+            let target = chosen.or_else(|| {
+                if enemy.ai_state == EnemyAiState::Chase {
+                    fallback_target.map(|(id, c, v, d)| (id, c, v, false, d))
+                } else {
+                    None
+                }
+            });
+
+            if enemy.kind == EnemyKind::Titan {
+                if enemy.in_liquid_tex.is_some() && enemy.ai_state == EnemyAiState::Chase {
+                    enemy.emerge_progress = (enemy.emerge_progress + dt * 0.95).min(1.0);
+                } else if enemy.in_liquid_tex.is_none() {
+                    enemy.emerge_progress = 1.0;
+                }
+            }
+
+            let prev_cd = enemy.attack_cooldown;
+            let (mut move_dir, mut speed) = match (enemy.ai_state, target) {
+                (EnemyAiState::Chase, Some((tpid, tpos, tvel, has_los, dist_sight))) => {
+                    let to_p = tpos - enemy.center();
+                    let dist = to_p.length();
+                    let flat = Vec3::new(to_p.x, 0.0, to_p.z).normalize_or(Vec3::Z);
+                    enemy.yaw = flat.x.atan2(-flat.z);
+                    let lead_dir = |origin: Vec3, spd: f32, lead: f32| -> Vec3 {
+                        let t_flight = (origin.distance(tpos) / spd.max(1.0)).min(0.9);
+                        ((tpos + tvel * (t_flight * lead)) - origin).normalize_or(flat)
+                    };
+                    let mut bolt = |origin: Vec3, dir: Vec3, spd: f32, dmg: i32, ttl: f32| {
+                        spawned_bolts.push(ArenaProjectile {
+                            owner_id: 0,
+                            position: origin,
+                            velocity: dir * spd,
+                            kind: 2,
+                            damage: dmg,
+                            quad: false,
+                            ttl,
+                        });
+                    };
+
+                    match enemy.kind {
+                        EnemyKind::Grunt => {
+                            if has_los && dist < 24.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.95;
+                                let muzzle = enemy.center() + Vec3::Y * 0.25 + flat * 0.55;
+                                bolt(muzzle, lead_dir(muzzle, 25.5, 0.8), 25.5, 11, 2.8);
+                            }
+                            if dist > 6.5 || !has_los { (flat, 3.6) } else { (Vec3::ZERO, 0.0) }
+                        }
+                        EnemyKind::Fiend => {
+                            if dist < 1.65 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.85;
+                                melee_hits.push((tpid, 16, flat * 4.0, enemy.kind.label()));
+                            }
+                            (flat, 5.4)
+                        }
+                        EnemyKind::Ogre => {
+                            if dist < 1.9 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.95;
+                                melee_hits.push((tpid, 22, flat * 5.0, enemy.kind.label()));
+                            } else if has_los && dist < 25.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 1.18;
+                                let muzzle = enemy.center() + Vec3::Y * 0.35 + flat * 0.75;
+                                bolt(muzzle, lead_dir(muzzle, 23.0, 0.85), 23.0, 18, 3.0);
+                            }
+                            if dist > 5.5 || !has_los { (flat, 2.85) } else { (Vec3::ZERO, 0.0) }
+                        }
+                        EnemyKind::Shambler => {
+                            if dist < 2.25 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 1.05;
+                                melee_hits.push((tpid, 28, flat * 6.0, enemy.kind.label()));
+                            } else if has_los && dist < 28.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 1.25;
+                                let muzzle = enemy.center() + Vec3::Y * 0.55 + flat * 0.85;
+                                let d = lead_dir(muzzle, 30.0, 0.9);
+                                bolt(muzzle, d, 30.0, 24, 3.0);
+                            }
+                            if dist > 3.5 || !has_los { (flat, 2.45) } else { (Vec3::ZERO, 0.0) }
+                        }
+                        EnemyKind::Enforcer => {
+                            if has_los && dist < 28.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.82;
+                                let muzzle = enemy.center() + Vec3::Y * 0.28 + flat * 0.65;
+                                bolt(muzzle, lead_dir(muzzle, 31.0, 0.92), 31.0, 14, 3.0);
+                            }
+                            if dist > 7.5 || !has_los {
+                                (flat, 3.85)
+                            } else {
+                                let sign = if (elapsed * 0.8 + enemy.id as f32).sin() >= 0.0 { 1.0 } else { -1.0 };
+                                let right = Vec3::new(-flat.z, 0.0, flat.x).normalize_or(Vec3::X);
+                                (right * sign, 2.6)
+                            }
+                        }
+                        EnemyKind::Cyborg => {
+                            if dist < 2.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.85;
+                                melee_hits.push((tpid, 24, flat * 5.0, enemy.kind.label()));
+                            } else if has_los && dist < 30.0 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.90;
+                                let right = Vec3::new(-flat.z, 0.0, flat.x).normalize_or(Vec3::X);
+                                for sh in [-0.38_f32, 0.38] {
+                                    let muzzle = enemy.center() + Vec3::Y * 0.48 + flat * 0.65 + right * sh;
+                                    bolt(muzzle, lead_dir(muzzle, 34.0, 0.94), 34.0, 13, 3.2);
+                                }
+                            }
+                            if dist > 6.0 || !has_los { (flat, 3.45) } else { (Vec3::ZERO, 0.0) }
+                        }
+                        EnemyKind::Titan => {
+                            if enemy.emerge_progress < 0.72 {
+                                (Vec3::ZERO, 0.0)
+                            } else {
+                                if dist < 2.45 && enemy.attack_cooldown <= 0.0 {
+                                    enemy.attack_cooldown = 1.0;
+                                    melee_hits.push((tpid, 32, flat * 6.5, enemy.kind.label()));
+                                } else if has_los && dist_sight < 32.0 && enemy.attack_cooldown <= 0.0 {
+                                    enemy.attack_cooldown = 0.98;
+                                    let muzzle = enemy.center() + Vec3::Y * 0.45 + flat * 0.92;
+                                    bolt(muzzle, lead_dir(muzzle, 31.5, 0.95), 31.5, 22, 3.2);
+                                }
+                                if dist > 4.5 || !has_los {
+                                    (flat, if enemy.in_liquid_tex.is_some() { 2.25 } else { 2.65 })
+                                } else {
+                                    (Vec3::ZERO, 0.0)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    enemy.ai_state = EnemyAiState::Patrol;
+                    if enemy.kind == EnemyKind::Titan && enemy.in_liquid_tex.is_some() {
+                        (Vec3::ZERO, 0.0)
+                    } else {
+                        let off_x = enemy.position.x - enemy.patrol_origin.x;
+                        if off_x.abs() > 2.5 {
+                            enemy.patrol_dir = -off_x.signum();
+                        }
+                        let d = Vec3::new(enemy.patrol_dir, 0.0, 0.0);
+                        enemy.yaw = d.x.atan2(-d.z);
+                        (d, 1.8)
+                    }
+                }
+            };
+
+            if enemy.kind == EnemyKind::Titan
+                && enemy.in_liquid_tex.is_some()
+                && move_dir.length_squared() > 0.01
+            {
+                let ahead = enemy.position + move_dir * 0.85 + Vec3::Y * 0.4;
+                if find_liquid_at(ahead, los_blocks).is_none() {
+                    move_dir = Vec3::ZERO;
+                    speed = 0.0;
+                }
+            }
+            if prev_cd <= 0.0 && enemy.attack_cooldown > 0.05 {
+                enemy.attack_anim_timer = 0.35;
+            }
+
+            enemy.velocity.x = move_dir.x * speed + enemy.knockback.x;
+            enemy.velocity.z = move_dir.z * speed + enemy.knockback.z;
+            enemy.knockback *= (-10.0 * dt).exp();
+            if enemy.knockback.length_squared() < 0.01 {
+                enemy.knockback = Vec3::ZERO;
+            }
+
+            let he = enemy.half_extents();
+            let mut center = resolve_overlaps(enemy.center(), he, solid_blocks);
+            let prev_center = center;
+            let ground_hit = sweep_world(center, Vec3::new(0.0, -0.14, 0.0), he, solid_blocks)
+                .filter(|h| h.normal.y > 0.55);
+            let grounded = ground_hit.is_some() && enemy.velocity.y <= 0.5;
+            if let Some(gh) = ground_hit {
+                if grounded {
+                    let horiz = Vec3::new(enemy.velocity.x, 0.0, enemy.velocity.z);
+                    let hs = horiz.length();
+                    if gh.normal.y < 0.999 && hs > 1e-4 {
+                        let along = Vec3::new(
+                            horiz.x,
+                            -(horiz.x * gh.normal.x + horiz.z * gh.normal.z) / gh.normal.y,
+                            horiz.z,
+                        );
+                        enemy.velocity = along.normalize_or_zero() * hs;
+                    } else {
+                        enemy.velocity.y = 0.0;
+                    }
+                }
+            }
+            if !grounded {
+                enemy.velocity.y = (enemy.velocity.y - 20.0 * dt).max(-20.0);
+            }
+            let (moved_c, mut moved_v) = step_slide_move(
+                center,
+                enemy.velocity,
+                he,
+                0.55,
+                grounded,
+                dt,
+                solid_blocks,
+            );
+            center = moved_c;
+            let probe = if grounded { 0.24 } else { 0.05 };
+            if grounded || moved_v.y <= 0.15 {
+                if let Some(hit) = sweep_world(center, Vec3::new(0.0, -probe, 0.0), he, solid_blocks)
+                {
+                    if hit.normal.y > 0.55 {
+                        center.y += -probe * hit.fraction;
+                        moved_v.y = 0.0;
+                    }
+                }
+            }
+            center = resolve_overlaps(center, he, solid_blocks);
+            enemy.velocity = moved_v;
+            enemy.position = center - Vec3::new(0.0, he.y, 0.0);
+
+            if enemy.ai_state == EnemyAiState::Patrol && speed > 0.1 {
+                let hm = Vec3::new(center.x - prev_center.x, 0.0, center.z - prev_center.z).length();
+                if hm < speed * dt * 0.25 {
+                    enemy.patrol_dir = -enemy.patrol_dir;
+                }
+            }
+        }
+
+        self.projectiles.extend(spawned_bolts);
+        for (pid, dmg, push, label) in melee_hits {
+            self.apply_damage_to_player(pid, None, dmg, push, label);
+        }
+    }
+
+    fn raycast_enemy(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(usize, f32, Vec3)> {
+        let mut best: Option<(usize, f32, Vec3)> = None;
+        let mut cur_t = max_t;
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.is_targetable() {
+                continue;
+            }
+            let c = e.center();
+            let he = e.half_extents();
+            if let Some((t, _)) = ray_aabb(origin, dir, c - he, c + he, cur_t) {
+                cur_t = t;
+                best = Some((i, t, origin + dir * t));
+            }
+        }
+        best
+    }
+
+    fn raycast_all_enemies(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.is_targetable() {
+                continue;
+            }
+            let c = e.center();
+            let he = e.half_extents();
+            if let Some((t, _)) = ray_aabb(origin, dir, c - he, c + he, max_t) {
+                out.push((i, t));
+            }
+        }
+        out
+    }
+
+    fn damage_enemy(
+        &mut self,
+        idx: usize,
+        attacker_id: u32,
+        damage: i32,
+        knockback: Vec3,
+        weapon_label: &str,
+    ) {
+        if idx >= self.enemies.len() || !self.enemies[idx].is_targetable() || damage <= 0 {
+            return;
+        }
+        let mut died = false;
+        let enemy_label;
+        {
+            let e = &mut self.enemies[idx];
+            e.hp -= damage;
+            e.hit_flash = 1.0;
+            e.knockback += knockback;
+            e.ai_state = EnemyAiState::Chase;
+            enemy_label = e.kind.label().to_string();
+            if e.hp <= 0 {
+                e.alive = false;
+                died = true;
+            }
+        }
+        if attacker_id != 0 {
+            if let Some(ap) = self.players.get_mut(&attacker_id) {
+                ap.hit_marker_timer = 0.18;
+                ap.hit_marker_crit = died;
+                if died {
+                    ap.frags += 1;
+                }
+            }
+            if died {
+                let killer_name = self
+                    .players
+                    .get(&attacker_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Gracz".into());
+                self.push_event(NetEventKind::KillFeed {
+                    killer: killer_name,
+                    victim: enemy_label,
+                    weapon: weapon_label.to_string(),
+                });
+            }
+        }
     }
 
     fn raycast_opponent(
@@ -1743,11 +2414,25 @@ impl ArenaServer {
             })
             .collect();
         let pickups_active: Vec<bool> = self.pickups.iter().map(|p| p.active).collect();
+        let destructibles_alive: Vec<bool> = self.destructibles.iter().map(|d| d.alive).collect();
         let mover_progress: Vec<f32> = self.movers.iter().map(|m| m.progress).collect();
         let mover_angles: Vec<f32> = self.movers.iter().map(|m| m.angle).collect();
         let events: Vec<NetEvent> = self.recent_events.iter().map(|(_, ev)| ev.clone()).collect();
 
         let mut packets = Vec::with_capacity(self.players.len());
+        let enemies: Vec<NetEnemyState> = self
+            .enemies
+            .iter()
+            .map(|e| NetEnemyState {
+                position: e.position.to_array(),
+                yaw: e.yaw,
+                alive: e.alive,
+                hit_flash: e.hit_flash > 0.2,
+                attacking: e.attack_anim_timer > 0.05,
+                moving: e.velocity.x.abs() + e.velocity.z.abs() > 0.25,
+                emerge_progress: e.emerge_progress,
+            })
+            .collect();
         for sp in self.players.values() {
             let snap = ServerSnapshot {
                 tick: self.tick_counter,
@@ -1796,6 +2481,8 @@ impl ArenaServer {
                 players: remotes.clone(),
                 projectiles: projs.clone(),
                 pickups_active: pickups_active.clone(),
+                destructibles_alive: destructibles_alive.clone(),
+                enemies: enemies.clone(),
                 mover_progress: mover_progress.clone(),
                 mover_angles: mover_angles.clone(),
                 events: events.clone(),

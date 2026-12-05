@@ -2,6 +2,7 @@ mod audio;
 mod editor;
 mod model_converter;
 mod renderer;
+mod updater;
 
 use giertka::{game, level, net, physics};
 
@@ -47,6 +48,7 @@ enum MainMenuPage {
     Home,
     MapSelect,
     ServerBrowser,
+    HostMatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +132,9 @@ enum MenuAction {
     AddServer(String),
     RemoveServer(usize),
     JoinServer(String),
+    OpenHostMatch,
+    StartHostedMatch,
+    CopyHostAddress(String),
     DisconnectMultiplayer,
     BackToHome,
     OpenSettings,
@@ -140,6 +145,10 @@ enum MenuAction {
     SelectPlayerModel(String),
     SelectMap(PathBuf),
     ToggleMute,
+    CheckUpdates,
+    DownloadUpdate(updater::ReleaseMeta),
+    RelaunchUpdated(PathBuf),
+    OpenGitHubReleases,
     Quit,
     Resume,
     RestartPlay,
@@ -170,6 +179,10 @@ struct EngineApp {
     browser_entries: Vec<net::ServerBrowserEntry>,
     new_server_addr: String,
     mp_client: Option<net::MpClient>,
+    hosted_server: Option<net::HostedServerHandle>,
+    host_cfg: net::HostMatchConfig,
+    host_port_text: String,
+    updater: updater::AppUpdater,
     mp_error: Option<String>,
     mp_reload_queued: bool,
     mp_dash_queued: bool,
@@ -264,6 +277,9 @@ impl EngineApp {
             .map(net::ServerBrowserEntry::new)
             .collect();
 
+        let updater = updater::AppUpdater::new();
+        updater.check_for_updates(true);
+
         let now = Instant::now();
         Self {
             window: None,
@@ -281,6 +297,10 @@ impl EngineApp {
             browser_entries,
             new_server_addr: format!("127.0.0.1:{}", net::DEFAULT_GAME_PORT),
             mp_client: None,
+            hosted_server: None,
+            host_cfg: net::HostMatchConfig::default(),
+            host_port_text: net::DEFAULT_GAME_PORT.to_string(),
+            updater,
             mp_error: None,
             mp_reload_queued: false,
             mp_dash_queued: false,
@@ -438,6 +458,9 @@ impl EngineApp {
     fn disconnect_multiplayer(&mut self) {
         if let Some(c) = self.mp_client.take() {
             c.disconnect();
+        }
+        if let Some(mut host) = self.hosted_server.take() {
+            host.stop_now();
         }
         self.mode = AppMode::MainMenu;
         self.menu_page = MainMenuPage::ServerBrowser;
@@ -912,6 +935,78 @@ impl EngineApp {
                 self.settings.save();
                 self.enter_multiplayer_connect(&addr);
             }
+            MenuAction::OpenHostMatch => {
+                self.mp_error = None;
+                self.editor.refresh_map_list();
+                if self.host_cfg.server_name.trim().is_empty()
+                    || self.host_cfg.server_name == "Moja Arena"
+                {
+                    let nick = self.settings.player_name.trim();
+                    if !nick.is_empty() {
+                        self.host_cfg.server_name = format!("Arena: {nick}");
+                    }
+                }
+                if let Some(cur_name) = self
+                    .editor
+                    .level_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                {
+                    if self
+                        .editor
+                        .available_maps
+                        .iter()
+                        .any(|p| p.file_name().and_then(|s| s.to_str()) == Some(cur_name))
+                    {
+                        self.host_cfg.active_map = cur_name.to_string();
+                    }
+                }
+                self.menu_page = MainMenuPage::HostMatch;
+            }
+            MenuAction::StartHostedMatch => {
+                self.mp_error = None;
+                self.settings.save();
+                if let Some(c) = self.mp_client.take() {
+                    c.disconnect();
+                }
+                if let Some(mut host) = self.hosted_server.take() {
+                    host.stop_now();
+                }
+                match self.host_port_text.trim().parse::<u16>() {
+                    Ok(p) if p > 0 => self.host_cfg.port = p,
+                    _ => {
+                        self.mp_error = Some("Nieprawidłowy port UDP (podaj 1–65535)".into());
+                        return;
+                    }
+                }
+                if self.host_cfg.server_name.trim().is_empty() {
+                    self.host_cfg.server_name = "Moja Arena".to_string();
+                }
+                let data_dir = net::default_host_data_dir();
+                match net::HostedServerHandle::start(
+                    self.host_cfg.clone(),
+                    &data_dir,
+                    Some(std::path::Path::new("assets/levels")),
+                ) {
+                    Ok(handle) => {
+                        let port = handle.port;
+                        self.hosted_server = Some(handle);
+                        let local_addr = format!("127.0.0.1:{port}");
+                        self.enter_multiplayer_connect(&local_addr);
+                        if self.mp_client.is_none() {
+                            if let Some(mut host) = self.hosted_server.take() {
+                                host.stop_now();
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.mp_error = Some(err);
+                    }
+                }
+            }
+            MenuAction::CopyHostAddress(addr) => {
+                self.egui_ctx.copy_text(addr);
+            }
             MenuAction::DisconnectMultiplayer => {
                 self.disconnect_multiplayer();
             }
@@ -954,6 +1049,21 @@ impl EngineApp {
                 self.audio.muted = !self.audio.muted;
                 self.settings.muted = self.audio.muted;
                 self.settings.save();
+            }
+            MenuAction::CheckUpdates => {
+                self.updater.check_for_updates(false);
+            }
+            MenuAction::DownloadUpdate(meta) => {
+                self.updater.download_and_apply(&meta);
+            }
+            MenuAction::RelaunchUpdated(path) => {
+                self.disconnect_multiplayer();
+                if updater::AppUpdater::relaunch_appimage(&path) {
+                    *event_loop_exit = true;
+                }
+            }
+            MenuAction::OpenGitHubReleases => {
+                updater::AppUpdater::open_releases_page();
             }
             MenuAction::Quit => *event_loop_exit = true,
             MenuAction::Resume => {
@@ -1316,6 +1426,18 @@ impl EngineApp {
             self.level.time_hour
         };
         let show_scores = self.keys.contains(&KeyCode::Tab);
+        let update_status = if mode == AppMode::MainMenu {
+            self.updater.status()
+        } else {
+            updater::UpdateStatus::Idle
+        };
+        let host_net_info = if mode == AppMode::MultiplayerPause {
+            self.hosted_server
+                .as_ref()
+                .map(|h| (h.port, h.server_name.clone(), h.net_status()))
+        } else {
+            None
+        };
         let render_result = renderer.render(
             &window,
             &active_camera,
@@ -1337,6 +1459,9 @@ impl EngineApp {
                         &mut self.settings,
                         &mut self.browser_entries,
                         &mut self.new_server_addr,
+                        &mut self.host_cfg,
+                        &mut self.host_port_text,
+                        &update_status,
                         self.mp_error.as_deref(),
                         muted,
                     );
@@ -1425,7 +1550,7 @@ impl EngineApp {
                     if let Some(mp) = &self.mp_client {
                         draw_mp_hud(ctx, mp, self.play_yaw, fps, show_scores);
                     }
-                    pending_menu = draw_mp_pause_menu(ctx, muted);
+                    pending_menu = draw_mp_pause_menu(ctx, muted, host_net_info.as_ref());
                     None
                 }
             },
@@ -1486,6 +1611,30 @@ fn setup_egui_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+fn centered_row(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let id = ui.make_persistent_id(id_salt);
+    let prev_w = ui.data(|d| d.get_temp::<f32>(id));
+    let avail = ui.available_width().max(1.0);
+    let target_w = prev_w.map(|w| w.min(avail)).unwrap_or(avail);
+    let resp = ui.allocate_ui_with_layout(
+        egui::vec2(target_w, 0.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            add_contents(ui);
+            ui.min_rect().width()
+        },
+    );
+    let measured = resp.inner;
+    if measured > 1.0 && prev_w.is_none_or(|w| (measured - w).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_repaint();
+    }
+}
+
 fn draw_main_menu(
     ctx: &egui::Context,
     page: MainMenuPage,
@@ -1495,6 +1644,9 @@ fn draw_main_menu(
     settings: &mut GameSettings,
     servers: &mut [net::ServerBrowserEntry],
     new_server_addr: &mut String,
+    host_cfg: &mut net::HostMatchConfig,
+    host_port_text: &mut String,
+    update_status: &updater::UpdateStatus,
     mp_error: Option<&str>,
     muted: bool,
 ) -> MenuAction {
@@ -1510,7 +1662,10 @@ fn draw_main_menu(
                 .inner_margin(24.0)
                 .rounding(6.0)
                 .show(ui, |ui| {
-                    let min_w = if page == MainMenuPage::ServerBrowser {
+                    let min_w = if matches!(
+                        page,
+                        MainMenuPage::ServerBrowser | MainMenuPage::HostMatch
+                    ) {
                         540.0
                     } else {
                         360.0
@@ -1522,7 +1677,10 @@ fn draw_main_menu(
                                 .size(34.0)
                                 .color(egui::Color32::from_rgb(245, 185, 90)),
                         );
-                        ui.label("Retro 3D Quake-Style Engine & Level Editor");
+                        ui.label(format!(
+                            "Retro 3D Quake-Style Engine & Level Editor  •  v{}",
+                            env!("CARGO_PKG_VERSION")
+                        ));
                         ui.add_space(12.0);
 
                         match page {
@@ -1585,7 +1743,117 @@ fn draw_main_menu(
                                 {
                                     action = MenuAction::ToggleMute;
                                 }
-                                ui.add_space(12.0);
+                                ui.add_space(8.0);
+                                match update_status {
+                                    updater::UpdateStatus::Idle => {
+                                        if ui
+                                            .small_button("↻ Sprawdź aktualizacje (GitHub)")
+                                            .clicked()
+                                        {
+                                            action = MenuAction::CheckUpdates;
+                                        }
+                                    }
+                                    updater::UpdateStatus::Checking => {
+                                        ui.small("⏳ Sprawdzanie aktualizacji na GitHub...");
+                                    }
+                                    updater::UpdateStatus::UpToDate(msg) => {
+                                        centered_row(ui, "upd_uptodate", |ui| {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(130, 210, 150),
+                                                format!("✓ {msg}"),
+                                            );
+                                            if ui.small_button("↻ Sprawdź").clicked() {
+                                                action = MenuAction::CheckUpdates;
+                                            }
+                                        });
+                                    }
+                                    updater::UpdateStatus::UpdateAvailable(meta) => {
+                                        egui::Frame::none()
+                                            .fill(egui::Color32::from_rgba_unmultiplied(
+                                                30, 58, 36, 200,
+                                            ))
+                                            .stroke(egui::Stroke::new(
+                                                1.0_f32,
+                                                egui::Color32::from_rgb(100, 225, 130),
+                                            ))
+                                            .inner_margin(8.0)
+                                            .rounding(4.0)
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(300.0);
+                                                ui.vertical_centered(|ui| {
+                                                    ui.colored_label(
+                                                        egui::Color32::from_rgb(145, 250, 165),
+                                                        format!(
+                                                            "★ Dostępna nowa wersja: {}",
+                                                            meta.tag_name
+                                                        ),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    centered_row(ui, "upd_avail_btns", |ui| {
+                                                        if updater::AppUpdater::current_appimage_path()
+                                                            .is_some()
+                                                            && meta.download_url.is_some()
+                                                        {
+                                                            if ui
+                                                                .button(format!(
+                                                                    "⬇ Pobierz i zainstaluj ({})",
+                                                                    meta.tag_name
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                action = MenuAction::DownloadUpdate(
+                                                                    meta.clone(),
+                                                                );
+                                                            }
+                                                        }
+                                                        if ui.button("🌐 Wydanie na GitHub").clicked() {
+                                                            action = MenuAction::OpenGitHubReleases;
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                    }
+                                    updater::UpdateStatus::Downloading { tag, name } => {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(245, 210, 110),
+                                            format!("⏳ Pobieranie {name} ({tag})..."),
+                                        );
+                                    }
+                                    updater::UpdateStatus::ReadyToRestart { tag, appimage_path } => {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(120, 245, 145),
+                                            format!("✓ Zaktualizowano do {tag}!"),
+                                        );
+                                        if ui
+                                            .add_sized(
+                                                [260.0, 30.0],
+                                                egui::Button::new("↻ Uruchom ponownie z nową wersją"),
+                                            )
+                                            .clicked()
+                                        {
+                                            action =
+                                                MenuAction::RelaunchUpdated(appimage_path.clone());
+                                        }
+                                    }
+                                    updater::UpdateStatus::Error(err) => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("⚠ {err}"))
+                                                    .color(egui::Color32::from_rgb(255, 130, 105)),
+                                            )
+                                            .wrap(),
+                                        );
+                                        centered_row(ui, "upd_err_btns", |ui| {
+                                            if ui.small_button("↻ Ponów").clicked() {
+                                                action = MenuAction::CheckUpdates;
+                                            }
+                                            if ui.small_button("🌐 GitHub Releases").clicked() {
+                                                action = MenuAction::OpenGitHubReleases;
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(10.0);
                                 if ui
                                     .add_sized([260.0, 30.0], egui::Button::new("✕  WYJŚCIE"))
                                     .clicked()
@@ -1638,6 +1906,9 @@ fn draw_main_menu(
                                         ui.add_space(8.0);
                                         if ui.button("↺ Odśwież").clicked() {
                                             action = MenuAction::RefreshServers;
+                                        }
+                                        if ui.button("🖥 Hostuj u siebie").clicked() {
+                                            action = MenuAction::OpenHostMatch;
                                         }
                                     },
                                 );
@@ -1703,9 +1974,14 @@ fn draw_main_menu(
                                                                 "●",
                                                             );
                                                             ui.vertical(|ui| {
+                                                                let tag = if srv.is_discovered {
+                                                                    " [LAN]"
+                                                                } else {
+                                                                    ""
+                                                                };
                                                                 ui.strong(format!(
-                                                                    "{}  [{}]",
-                                                                    info.server_name, srv.address
+                                                                    "{}  [{}]{}",
+                                                                    info.server_name, srv.address, tag
                                                                 ));
                                                                 ui.small(format!(
                                                                     "Mapa: {} | {} | Gracze: {}/{} | Limit: {} | Custom: {} | Ping: {}",
@@ -1733,7 +2009,9 @@ fn draw_main_menu(
                                                                 egui::Align::Center,
                                                             ),
                                                             |ui| {
-                                                                if ui.small_button("✕").clicked() {
+                                                                if !srv.is_discovered
+                                                                    && ui.small_button("✕").clicked()
+                                                                {
                                                                     action =
                                                                         MenuAction::RemoveServer(idx);
                                                                 }
@@ -1784,6 +2062,134 @@ fn draw_main_menu(
                                     .clicked()
                                 {
                                     action = MenuAction::BackToHome;
+                                }
+                            }
+                            MainMenuPage::HostMatch => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(130, 235, 165),
+                                    egui::RichText::new("HOSTUJ GRĘ (LOKALNIE U SIEBIE)")
+                                        .size(17.0)
+                                        .strong(),
+                                );
+                                ui.small("Serwer działa na Twoim komputerze dopóki grasz i zamyka się po wyjściu.");
+                                ui.add_space(10.0);
+
+                                egui::Frame::none()
+                                    .fill(egui::Color32::from_rgba_unmultiplied(10, 11, 16, 205))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        egui::Color32::from_rgb(70, 90, 85),
+                                    ))
+                                    .inner_margin(12.0)
+                                    .rounding(4.0)
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(490.0);
+                                        egui::Grid::new("host_match_grid")
+                                            .num_columns(2)
+                                            .spacing([14.0, 8.0])
+                                            .show(ui, |ui| {
+                                                ui.label("Nazwa pokoju:");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut host_cfg.server_name,
+                                                    )
+                                                    .desired_width(240.0),
+                                                );
+                                                ui.end_row();
+
+                                                ui.label("Mapa:");
+                                                egui::ComboBox::from_id_salt("host_map_combo")
+                                                    .selected_text(&host_cfg.active_map)
+                                                    .width(240.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for p in maps {
+                                                            if let Some(fname) = p
+                                                                .file_name()
+                                                                .and_then(|s| s.to_str())
+                                                            {
+                                                                ui.selectable_value(
+                                                                    &mut host_cfg.active_map,
+                                                                    fname.to_string(),
+                                                                    fname,
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                ui.end_row();
+
+                                                ui.label("Tryb gry:");
+                                                ui.horizontal(|ui| {
+                                                    ui.selectable_value(
+                                                        &mut host_cfg.mode,
+                                                        net::MatchMode::Deathmatch,
+                                                        net::MatchMode::Deathmatch.label(),
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut host_cfg.mode,
+                                                        net::MatchMode::Instagib,
+                                                        net::MatchMode::Instagib.label(),
+                                                    );
+                                                });
+                                                ui.end_row();
+
+                                                ui.label("Limit fragów:");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut host_cfg.frag_limit)
+                                                        .range(5..=100),
+                                                );
+                                                ui.end_row();
+
+                                                ui.label("Maks. graczy:");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut host_cfg.max_players)
+                                                        .range(2..=16),
+                                                );
+                                                ui.end_row();
+
+                                                ui.label("Port UDP:");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(host_port_text)
+                                                        .desired_width(90.0),
+                                                );
+                                                ui.end_row();
+                                            });
+                                        ui.add_space(6.0);
+                                        ui.checkbox(
+                                            &mut host_cfg.allow_custom_models,
+                                            "Zezwól na własne modele 3D graczy",
+                                        );
+                                        ui.checkbox(
+                                            &mut host_cfg.enable_upnp,
+                                            "Automatyczne przekierowanie portu UPnP (dla gry przez internet)",
+                                        );
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.small(
+                                    "W sieci LAN / ZeroTier / Tailscale serwer pojawi się automatycznie na liście.\nZnajomym z internetu podaj swój adres IP:port (widoczny też po naciśnięciu Esc).",
+                                );
+
+                                if let Some(err) = mp_error {
+                                    ui.add_space(6.0);
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 105, 95),
+                                        format!("Błąd hosta: {err}"),
+                                    );
+                                }
+
+                                ui.add_space(10.0);
+                                if ui
+                                    .add_sized([280.0, 36.0], egui::Button::new("▶  URUCHOM SERWER I DOŁĄCZ"))
+                                    .clicked()
+                                {
+                                    action = MenuAction::StartHostedMatch;
+                                }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add_sized([240.0, 28.0], egui::Button::new("←  POWRÓT DO LISTY"))
+                                    .clicked()
+                                {
+                                    action = MenuAction::OpenServerBrowser;
                                 }
                             }
                             MainMenuPage::MapSelect => {
@@ -1937,7 +2343,11 @@ fn draw_pause_menu(ctx: &egui::Context, muted: bool) -> MenuAction {
     action
 }
 
-fn draw_mp_pause_menu(ctx: &egui::Context, muted: bool) -> MenuAction {
+fn draw_mp_pause_menu(
+    ctx: &egui::Context,
+    muted: bool,
+    host_info: Option<&(u16, String, net::HostNetStatus)>,
+) -> MenuAction {
     let mut action = MenuAction::None;
     egui::Area::new(egui::Id::new("mp_pause_menu"))
         .order(egui::Order::Foreground)
@@ -1949,23 +2359,80 @@ fn draw_mp_pause_menu(ctx: &egui::Context, muted: bool) -> MenuAction {
                 .inner_margin(20.0)
                 .rounding(6.0)
                 .show(ui, |ui| {
-                    ui.set_min_width(250.0);
+                    let box_w = if host_info.is_some() { 340.0 } else { 250.0 };
+                    ui.set_min_width(box_w);
+                    ui.set_max_width(box_w);
                     ui.vertical_centered(|ui| {
                         ui.heading("MULTIPLAYER — PAUZA");
                         ui.small("Edytor poziomów jest zablokowany w trybie sieciowym");
+                        if let Some((port, srv_name, net_st)) = host_info {
+                            ui.add_space(8.0);
+                            egui::Frame::none()
+                                .fill(egui::Color32::from_rgba_unmultiplied(24, 34, 42, 210))
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    egui::Color32::from_rgb(80, 175, 225),
+                                ))
+                                .inner_margin(10.0)
+                                .rounding(4.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(310.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(130, 235, 165),
+                                            format!("🖥 Hostujesz lokalnie: {srv_name}"),
+                                        );
+                                        ui.add_space(3.0);
+                                        if let Some(lan) = &net_st.lan_ip {
+                                            let addr = format!("{lan}:{port}");
+                                            centered_row(ui, "mp_host_lan", |ui| {
+                                                ui.small(format!("LAN: {addr}"));
+                                                if ui.small_button("📋 Kopiuj").clicked() {
+                                                    action = MenuAction::CopyHostAddress(addr);
+                                                }
+                                            });
+                                        }
+                                        if let Some(pub_ip) = &net_st.public_ip {
+                                            let addr = format!("{pub_ip}:{port}");
+                                            centered_row(ui, "mp_host_pub", |ui| {
+                                                ui.small(format!("Internet: {addr}"));
+                                                if ui.small_button("📋 Kopiuj").clicked() {
+                                                    action = MenuAction::CopyHostAddress(addr);
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(2.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!(
+                                                    "UPnP: {}",
+                                                    net_st.upnp_status
+                                                ))
+                                                .small(),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+                        }
                         ui.add_space(10.0);
-                        if ui.add_sized([210.0, 30.0], egui::Button::new("▶ Wznów (Esc)")).clicked() {
+                        if ui.add_sized([230.0, 30.0], egui::Button::new("▶ Wznów (Esc)")).clicked() {
                             action = MenuAction::Resume;
                         }
-                        if ui.add_sized([210.0, 30.0], egui::Button::new("⚙ Ustawienia")).clicked() {
+                        if ui.add_sized([230.0, 30.0], egui::Button::new("⚙ Ustawienia")).clicked() {
                             action = MenuAction::OpenSettings;
                         }
                         let mute_txt = if muted { "♫ Włącz dźwięk" } else { "♫ Wycisz dźwięk" };
-                        if ui.add_sized([210.0, 28.0], egui::Button::new(mute_txt)).clicked() {
+                        if ui.add_sized([230.0, 28.0], egui::Button::new(mute_txt)).clicked() {
                             action = MenuAction::ToggleMute;
                         }
                         ui.add_space(6.0);
-                        if ui.add_sized([210.0, 30.0], egui::Button::new("✕ Rozłącz (Lista serwerów)")).clicked() {
+                        let disc_label = if host_info.is_some() {
+                            "✕ Zakończ hostowanie i rozłącz"
+                        } else {
+                            "✕ Rozłącz (Lista serwerów)"
+                        };
+                        if ui.add_sized([230.0, 30.0], egui::Button::new(disc_label)).clicked() {
                             action = MenuAction::DisconnectMultiplayer;
                         }
                     });

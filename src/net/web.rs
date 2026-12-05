@@ -44,6 +44,24 @@ struct KickReq {
     player_id: u32,
 }
 
+#[derive(Deserialize)]
+struct AuthPassReq {
+    password: String,
+}
+
+#[derive(Serialize)]
+struct AuthStatePayload {
+    password_set: bool,
+    authenticated: bool,
+}
+
+#[derive(Serialize)]
+struct AuthMsgPayload<'a> {
+    message: &'a str,
+    authenticated: bool,
+    auth_required: bool,
+}
+
 pub fn spawn_web_admin(
     http_port: u16,
     udp_port: u16,
@@ -71,12 +89,123 @@ fn handle_http_conn(
     let Some((method, target, headers, body)) = read_http_request(&mut stream) else {
         return;
     };
+    let (status, content_type, resp_body) =
+        dispatch_http_request(&method, &target, &headers, &body, udp_port, &server, udp_sock.as_ref());
+    write_http_response(&mut stream, status, content_type, &resp_body);
+}
 
-    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+fn is_request_authorized(srv: &ArenaServer, headers: &HashMap<String, String>) -> bool {
+    if srv.config.admin_password.is_empty() {
+        return true;
+    }
+    headers
+        .get("x-admin-pass")
+        .map(String::as_str)
+        .is_some_and(|p| p == srv.config.admin_password)
+}
+
+fn json_msg_bytes(msg: &str) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct Msg<'a> {
+        message: &'a str,
+    }
+    serde_json::to_vec(&Msg { message: msg }).unwrap_or_default()
+}
+
+fn dispatch_http_request(
+    method: &str,
+    target: &str,
+    headers: &HashMap<String, String>,
+    body: &[u8],
+    udp_port: u16,
+    server: &Arc<Mutex<ArenaServer>>,
+    udp_sock: Option<&UdpSocket>,
+) -> (u16, &'static str, Vec<u8>) {
+    if method == "OPTIONS" {
+        return (200, "text/plain; charset=utf-8", Vec::new());
+    }
+
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
     if method == "GET" && path == "/" {
-        write_http_response(&mut stream, 200, "text/html; charset=utf-8", ADMIN_HTML.as_bytes());
-        return;
+        return (200, "text/html; charset=utf-8", ADMIN_HTML.as_bytes().to_vec());
+    }
+
+    if method == "GET" && path == "/api/auth/state" {
+        let srv = server.lock().unwrap();
+        let password_set = !srv.config.admin_password.is_empty();
+        let authenticated = is_request_authorized(&srv, headers);
+        let bytes = serde_json::to_vec(&AuthStatePayload {
+            password_set,
+            authenticated,
+        })
+        .unwrap_or_default();
+        return (200, "application/json; charset=utf-8", bytes);
+    }
+
+    if method == "POST" && path == "/api/auth/login" {
+        let Ok(req) = serde_json::from_slice::<AuthPassReq>(body) else {
+            return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
+        };
+        let srv = server.lock().unwrap();
+        if srv.config.admin_password.is_empty() || req.password == srv.config.admin_password {
+            let bytes = serde_json::to_vec(&AuthMsgPayload {
+                message: "Zalogowano pomyślnie",
+                authenticated: true,
+                auth_required: false,
+            })
+            .unwrap_or_default();
+            return (200, "application/json; charset=utf-8", bytes);
+        }
+        let bytes = serde_json::to_vec(&AuthMsgPayload {
+            message: "Nieprawidłowe hasło administratora",
+            authenticated: false,
+            auth_required: true,
+        })
+        .unwrap_or_default();
+        return (403, "application/json; charset=utf-8", bytes);
+    }
+
+    if method == "POST" && path == "/api/auth/setup" {
+        let Ok(req) = serde_json::from_slice::<AuthPassReq>(body) else {
+            return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
+        };
+        let new_pass = req.password.trim();
+        if new_pass.len() < 3 {
+            return (
+                400,
+                "application/json; charset=utf-8",
+                json_msg_bytes("Hasło musi mieć co najmniej 3 znaki"),
+            );
+        }
+        let mut srv = server.lock().unwrap();
+        if !is_request_authorized(&srv, headers) {
+            return (
+                401,
+                "application/json; charset=utf-8",
+                json_msg_bytes("Brak uprawnień do zmiany hasła"),
+            );
+        }
+        let mut next_cfg = srv.config.clone();
+        next_cfg.admin_password = new_pass.to_string();
+        return match srv.apply_config(next_cfg) {
+            Ok(()) => (200, "application/json; charset=utf-8", json_msg_bytes("Ustawiono hasło panelu admina")),
+            Err(err) => (500, "application/json; charset=utf-8", json_msg_bytes(&err)),
+        };
+    }
+
+    // All remaining API endpoints require admin password if configured
+    {
+        let srv = server.lock().unwrap();
+        if !is_request_authorized(&srv, headers) {
+            let bytes = serde_json::to_vec(&AuthMsgPayload {
+                message: "Wymagane hasło administratora",
+                authenticated: false,
+                auth_required: true,
+            })
+            .unwrap_or_default();
+            return (401, "application/json; charset=utf-8", bytes);
+        }
     }
 
     if method == "GET" && path == "/api/status" {
@@ -108,113 +237,106 @@ fn handle_http_conn(
             event_log: srv.event_log.iter().cloned().collect(),
         };
         let json = serde_json::to_vec(&payload).unwrap_or_default();
-        write_http_response(&mut stream, 200, "application/json; charset=utf-8", &json);
-        return;
+        return (200, "application/json; charset=utf-8", json);
     }
 
     if method == "GET" && path == "/api/maps/active" {
         let bytes = server.lock().unwrap().map_bytes.clone();
-        write_http_response(&mut stream, 200, "application/json; charset=utf-8", &bytes);
-        return;
+        return (200, "application/json; charset=utf-8", bytes);
     }
 
-    // Mutating admin endpoints: check optional admin password
-    if method == "POST" {
-        let pass_req = {
-            let srv = server.lock().unwrap();
-            if srv.config.admin_password.is_empty() {
-                None
-            } else {
-                Some(srv.config.admin_password.clone())
-            }
-        };
-        if let Some(expected) = pass_req {
-            let provided = headers
-                .get("x-admin-pass")
-                .map(String::as_str)
-                .unwrap_or("");
-            if provided != expected {
-                write_json_msg(&mut stream, 403, "Nieprawidłowe hasło administratora");
-                return;
-            }
-        }
-    }
-
-    match (method.as_str(), path) {
+    match (method, path) {
         ("POST", "/api/maps/upload") => {
-            let raw_name = parse_query_param(query, "name").unwrap_or_else(|| "uploaded.json".to_string());
+            let raw_name =
+                parse_query_param(query, "name").unwrap_or_else(|| "uploaded.json".to_string());
             let mut srv = server.lock().unwrap();
-            match srv.save_uploaded_map(&raw_name, &body) {
-                Ok(info) => {
-                    write_json_msg(
-                        &mut stream,
-                        200,
-                        &format!("Wgrano mapę: {} ({})", info.filename, info.level_name),
-                    );
-                }
-                Err(err) => write_json_msg(&mut stream, 400, &err),
+            match srv.save_uploaded_map(&raw_name, body) {
+                Ok(info) => (
+                    200,
+                    "application/json; charset=utf-8",
+                    json_msg_bytes(&format!("Wgrano mapę: {} ({})", info.filename, info.level_name)),
+                ),
+                Err(err) => (400, "application/json; charset=utf-8", json_msg_bytes(&err)),
             }
         }
         ("POST", "/api/maps/activate") => {
-            let Ok(req) = serde_json::from_slice::<MapNameReq>(&body) else {
-                write_json_msg(&mut stream, 400, "Błędny JSON żądania");
-                return;
+            let Ok(req) = serde_json::from_slice::<MapNameReq>(body) else {
+                return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
             };
             let mut srv = server.lock().unwrap();
             match srv.switch_map(&req.filename) {
-                Ok(()) => write_json_msg(&mut stream, 200, &format!("Uruchomiono mapę {}", req.filename)),
-                Err(err) => write_json_msg(&mut stream, 400, &err),
+                Ok(()) => (
+                    200,
+                    "application/json; charset=utf-8",
+                    json_msg_bytes(&format!("Uruchomiono mapę {}", req.filename)),
+                ),
+                Err(err) => (400, "application/json; charset=utf-8", json_msg_bytes(&err)),
             }
         }
         ("POST", "/api/maps/delete") => {
-            let Ok(req) = serde_json::from_slice::<MapNameReq>(&body) else {
-                write_json_msg(&mut stream, 400, "Błędny JSON żądania");
-                return;
+            let Ok(req) = serde_json::from_slice::<MapNameReq>(body) else {
+                return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
             };
             let mut srv = server.lock().unwrap();
             match srv.delete_map(&req.filename) {
-                Ok(()) => write_json_msg(&mut stream, 200, &format!("Usunięto mapę {}", req.filename)),
-                Err(err) => write_json_msg(&mut stream, 400, &err),
+                Ok(()) => (
+                    200,
+                    "application/json; charset=utf-8",
+                    json_msg_bytes(&format!("Usunięto mapę {}", req.filename)),
+                ),
+                Err(err) => (400, "application/json; charset=utf-8", json_msg_bytes(&err)),
             }
         }
         ("POST", "/api/config") => {
-            let Ok(mut next_cfg) = serde_json::from_slice::<ServerConfig>(&body) else {
-                write_json_msg(&mut stream, 400, "Nieprawidłowa konfiguracja JSON");
-                return;
+            let Ok(mut next_cfg) = serde_json::from_slice::<ServerConfig>(body) else {
+                return (
+                    400,
+                    "application/json; charset=utf-8",
+                    json_msg_bytes("Nieprawidłowa konfiguracja JSON"),
+                );
             };
             let mut srv = server.lock().unwrap();
             if next_cfg.admin_password == "********" {
                 next_cfg.admin_password = srv.config.admin_password.clone();
+            } else {
+                next_cfg.admin_password = next_cfg.admin_password.trim().to_string();
             }
             match srv.apply_config(next_cfg) {
-                Ok(()) => write_json_msg(&mut stream, 200, "Zapisano i zastosowano konfigurację"),
-                Err(err) => write_json_msg(&mut stream, 500, &err),
+                Ok(()) => (
+                    200,
+                    "application/json; charset=utf-8",
+                    json_msg_bytes("Zapisano i zastosowano konfigurację"),
+                ),
+                Err(err) => (500, "application/json; charset=utf-8", json_msg_bytes(&err)),
             }
         }
         ("POST", "/api/match/restart") => {
             server.lock().unwrap().restart_match();
-            write_json_msg(&mut stream, 200, "Zrestartowano mecz");
+            (200, "application/json; charset=utf-8", json_msg_bytes("Zrestartowano mecz"))
         }
         ("POST", "/api/match/next_map") => {
             server.lock().unwrap().next_map();
-            write_json_msg(&mut stream, 200, "Przełączono na następną mapę");
+            (
+                200,
+                "application/json; charset=utf-8",
+                json_msg_bytes("Przełączono na następną mapę"),
+            )
         }
         ("POST", "/api/kick") => {
-            let Ok(req) = serde_json::from_slice::<KickReq>(&body) else {
-                write_json_msg(&mut stream, 400, "Błędny JSON żądania");
-                return;
+            let Ok(req) = serde_json::from_slice::<KickReq>(body) else {
+                return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
             };
             let kicked = server.lock().unwrap().kick_player(req.player_id);
             if let Some((addr, msg)) = kicked {
-                if let Some(sock) = &udp_sock {
+                if let Some(sock) = udp_sock {
                     send_udp_msg(sock, addr, &msg);
                 }
-                write_json_msg(&mut stream, 200, "Wyrzucono gracza");
+                (200, "application/json; charset=utf-8", json_msg_bytes("Wyrzucono gracza"))
             } else {
-                write_json_msg(&mut stream, 404, "Nie znaleziono gracza");
+                (404, "application/json; charset=utf-8", json_msg_bytes("Nie znaleziono gracza"))
             }
         }
-        _ => write_json_msg(&mut stream, 404, "Nieznany endpoint"),
+        _ => (404, "application/json; charset=utf-8", json_msg_bytes("Nieznany endpoint")),
     }
 }
 
@@ -315,28 +437,77 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn write_json_msg(stream: &mut TcpStream, status: u16, msg: &str) {
-    #[derive(Serialize)]
-    struct Msg<'a> {
-        message: &'a str,
-    }
-    let body = serde_json::to_vec(&Msg { message: msg }).unwrap_or_default();
-    write_http_response(stream, status, "application/json; charset=utf-8", &body);
-}
-
 fn write_http_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         500 => "Internal Server Error",
         _ => "OK",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Admin-Pass\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_admin_password_protects_status_and_mutations() {
+        let dir = std::env::temp_dir().join(format!("giertka_web_auth_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut arena = ArenaServer::new(&dir, None).expect("init server");
+        arena.config.admin_password = "tajne".to_string();
+        let shared = Arc::new(Mutex::new(arena));
+        let empty_hdrs = HashMap::new();
+
+        // Status and mutations blocked without header
+        let (st_unauth, _, _) =
+            dispatch_http_request("GET", "/api/status", &empty_hdrs, &[], 27960, &shared, None);
+        assert_eq!(st_unauth, 401);
+        let (post_unauth, _, _) =
+            dispatch_http_request("POST", "/api/match/restart", &empty_hdrs, b"{}", 27960, &shared, None);
+        assert_eq!(post_unauth, 401);
+
+        // Wrong login fails with 403, valid login succeeds with 200
+        let (login_bad, _, _) = dispatch_http_request(
+            "POST",
+            "/api/auth/login",
+            &empty_hdrs,
+            br#"{"password":"zle"}"#,
+            27960,
+            &shared,
+            None,
+        );
+        assert_eq!(login_bad, 403);
+        let (login_ok, _, _) = dispatch_http_request(
+            "POST",
+            "/api/auth/login",
+            &empty_hdrs,
+            br#"{"password":"tajne"}"#,
+            27960,
+            &shared,
+            None,
+        );
+        assert_eq!(login_ok, 200);
+
+        // Authorized status & config update succeed
+        let mut auth_hdrs = HashMap::new();
+        auth_hdrs.insert("x-admin-pass".to_string(), "tajne".to_string());
+        let (st_ok, _, st_body) =
+            dispatch_http_request("GET", "/api/status", &auth_hdrs, &[], 27960, &shared, None);
+        assert_eq!(st_ok, 200);
+        let txt = String::from_utf8_lossy(&st_body);
+        assert!(!txt.contains("tajne"));
+        assert!(txt.contains("********"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

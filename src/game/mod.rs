@@ -296,7 +296,7 @@ pub struct EnemyRuntime {
 }
 
 impl EnemyRuntime {
-    fn half_extents(&self) -> Vec3 {
+    pub fn half_extents(&self) -> Vec3 {
         match self.kind {
             EnemyKind::Grunt => Vec3::new(0.38, 0.88, 0.38),
             EnemyKind::Fiend => Vec3::new(0.48, 0.78, 0.48),
@@ -325,12 +325,12 @@ impl EnemyRuntime {
                 || self.emerge_progress >= 0.25)
     }
 
-    fn center(&self) -> Vec3 {
+    pub fn center(&self) -> Vec3 {
         self.render_pos() + Vec3::new(0.0, self.half_extents().y, 0.0)
     }
 }
 
-fn find_liquid_at(pos: Vec3, blocks: &[Block]) -> Option<(f32, u32)> {
+pub fn find_liquid_at(pos: Vec3, blocks: &[Block]) -> Option<(f32, u32)> {
     let mut best: Option<(f32, u32)> = None;
     for b in blocks {
         if !crate::physics::is_water_block(b) {

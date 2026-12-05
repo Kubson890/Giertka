@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use glam::{Mat4, Quat, Vec3};
@@ -15,6 +15,7 @@ use crate::net::protocol::{decode_model_bundle, encode_model_bundle, MAX_CUSTOM_
 pub const MODELS_DIR: &str = "assets/models";
 
 static GLB_PLAYER_TEX_IDX: AtomicU32 = AtomicU32::new(0);
+static PEER_TEXTURES_DIRTY: AtomicBool = AtomicBool::new(false);
 static ACTIVE_MODEL_NAME: OnceLock<RwLock<String>> = OnceLock::new();
 static ACTIVE_PLAYER_MODEL: OnceLock<RwLock<Option<Arc<GlbPlayerModel>>>> = OnceLock::new();
 static PEER_MODELS: OnceLock<RwLock<HashMap<u64, Arc<PeerModelEntry>>>> = OnceLock::new();
@@ -209,6 +210,7 @@ pub fn has_model_hash(hash: u64) -> bool {
                         if hash_bytes_fnv1a(&bundle) == hash {
                             if let Ok(raw) = GlbRawData::from_glb_bytes(&gb) {
                                 let model = Arc::new(GlbPlayerModel::from_raw(&raw, rig));
+                                let has_tex = model.texture_rgba.is_some();
                                 let entry = Arc::new(PeerModelEntry {
                                     hash,
                                     name: fname,
@@ -217,6 +219,9 @@ pub fn has_model_hash(hash: u64) -> bool {
                                 });
                                 if let Ok(mut map) = peer_models_lock().write() {
                                     map.insert(hash, entry);
+                                }
+                                if has_tex {
+                                    PEER_TEXTURES_DIRTY.store(true, Ordering::Release);
                                 }
                                 return true;
                             }
@@ -280,6 +285,10 @@ pub fn register_downloaded_model(hash: u64, raw_name: &str, bundle: &[u8]) -> Re
     Ok(())
 }
 
+pub fn take_peer_textures_dirty() -> bool {
+    PEER_TEXTURES_DIRTY.swap(false, Ordering::AcqRel)
+}
+
 /// Returns `(hash, name, rgba)` for every loaded peer custom model with an embedded texture.
 pub fn peer_model_textures() -> Vec<(u64, String, Vec<u8>)> {
     let Ok(map) = peer_models_lock().read() else {
@@ -309,6 +318,7 @@ pub fn set_peer_tex_index(hash: u64, idx: u32) {
 pub fn with_model_for_hash<R>(
     hash: u64,
     allow_custom: bool,
+    allow_active_fallback: bool,
     f: impl FnOnce(Option<(&GlbPlayerModel, u32)>) -> R,
 ) -> R {
     if allow_custom && hash != 0 {
@@ -323,7 +333,11 @@ pub fn with_model_for_hash<R>(
             }
         }
     }
-    with_active_model(|opt| f(opt.map(|m| (m, glb_player_tex_index()))))
+    if allow_active_fallback {
+        with_active_model(|opt| f(opt.map(|m| (m, glb_player_tex_index()))))
+    } else {
+        f(None)
+    }
 }
 
 pub fn import_glb_into_models(src: &Path) -> Result<String, String> {

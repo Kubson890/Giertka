@@ -5,10 +5,10 @@
   "muted": false,
   "dither": false,
   "difficulty": "Normal",
-  "player_name": "Gladiator",
+  "player_name": "241",
   "player_color": 0,
   "use_glb_model": false,
-  "selected_player_model": "player3.glb",
+  "selected_player_model": "player2.glb",
   "saved_servers": [
     "127.0.0.1:27960"
   ]

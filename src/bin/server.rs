@@ -37,10 +37,11 @@ fn main() {
         .expect("Nie udało się uruchomić ArenaServer");
     if let Ok(pass) = std::env::var("GIERTKA_ADMIN_PASS") {
         if !pass.trim().is_empty() && srv.config.admin_password.is_empty() {
-            srv.config.admin_password = pass;
+            srv.config.admin_password = pass.trim().to_string();
             let _ = srv.config.save(&srv.config_path);
         }
     }
+    let has_admin_pass = !srv.config.admin_password.is_empty();
 
     let udp_addr = format!("0.0.0.0:{udp_port}");
     let udp_sock = UdpSocket::bind(&udp_addr)
@@ -52,7 +53,8 @@ fn main() {
     let shared = Arc::new(Mutex::new(srv));
     match spawn_web_admin(http_port, udp_port, shared.clone(), udp_sock.try_clone().unwrap()) {
         Ok(()) => println!(
-            "Panel WWW admina: http://0.0.0.0:{http_port}  |  UDP Arena: 0.0.0.0:{udp_port}  |  Dane: {}",
+            "Panel WWW admina: http://0.0.0.0:{http_port} ({})  |  UDP Arena: 0.0.0.0:{udp_port}  |  Dane: {}",
+            if has_admin_pass { "hasło aktywne" } else { "brak hasła" },
             data_dir.display()
         ),
         Err(e) => eprintln!("Ostrzeżenie: nie uruchomiono panelu WWW na porcie {http_port}: {e}"),

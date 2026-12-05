@@ -21,6 +21,7 @@ pub struct ServerBrowserEntry {
     pub info: Option<ServerInfo>,
     pub last_ping_sent: Option<Instant>,
     pub pending_nonce: u64,
+    pub is_discovered: bool,
 }
 
 impl ServerBrowserEntry {
@@ -31,6 +32,7 @@ impl ServerBrowserEntry {
             info: None,
             last_ping_sent: None,
             pending_nonce: 0,
+            is_discovered: false,
         }
     }
 }
@@ -38,6 +40,8 @@ impl ServerBrowserEntry {
 pub struct ServerBrowser {
     socket: Option<UdpSocket>,
     next_nonce: u64,
+    broadcast_nonce: u64,
+    last_broadcast_sent: Option<Instant>,
 }
 
 impl ServerBrowser {
@@ -45,19 +49,23 @@ impl ServerBrowser {
         let socket = UdpSocket::bind("0.0.0.0:0").ok();
         if let Some(s) = &socket {
             let _ = s.set_nonblocking(true);
+            let _ = s.set_broadcast(true);
         }
         Self {
             socket,
             next_nonce: 1,
+            broadcast_nonce: 0,
+            last_broadcast_sent: None,
         }
     }
 
-    pub fn ping_all(&mut self, entries: &mut [ServerBrowserEntry]) {
+    pub fn ping_all(&mut self, entries: &mut Vec<ServerBrowserEntry>) {
         let Some(sock) = &self.socket else {
             return;
         };
+        entries.retain(|e| !e.is_discovered);
         let now = Instant::now();
-        for e in entries {
+        for e in entries.iter_mut() {
             let nonce = self.next_nonce;
             self.next_nonce += 1;
             e.pending_nonce = nonce;
@@ -67,9 +75,17 @@ impl ServerBrowser {
                 let _ = sock.send_to(&bytes, &e.address);
             }
         }
+        let b_nonce = self.next_nonce;
+        self.next_nonce += 1;
+        self.broadcast_nonce = b_nonce;
+        self.last_broadcast_sent = Some(now);
+        if let Ok(bytes) = serde_json::to_vec(&ClientMsg::Ping { nonce: b_nonce }) {
+            let bcast = format!("255.255.255.255:{DEFAULT_GAME_PORT}");
+            let _ = sock.send_to(&bytes, &bcast);
+        }
     }
 
-    pub fn poll(&mut self, entries: &mut [ServerBrowserEntry]) {
+    pub fn poll(&mut self, entries: &mut Vec<ServerBrowserEntry>) {
         let Some(sock) = &self.socket else {
             return;
         };
@@ -80,6 +96,7 @@ impl ServerBrowser {
                     if let Ok(ServerMsg::Pong { nonce, info }) =
                         serde_json::from_slice::<ServerMsg>(&buf[..len])
                     {
+                        let mut matched = false;
                         for e in entries.iter_mut() {
                             let resolved_match = e.address == src.to_string()
                                 || e.pending_nonce == nonce;
@@ -89,8 +106,30 @@ impl ServerBrowser {
                                     .map(|t| t.elapsed().as_millis() as u32)
                                     .unwrap_or(1);
                                 e.latency_ms = Some(ms.max(1));
-                                e.info = Some(info);
+                                e.info = Some(info.clone());
+                                matched = true;
                                 break;
+                            }
+                        }
+                        if !matched && nonce == self.broadcast_nonce && self.broadcast_nonce != 0 {
+                            let src_addr = src.to_string();
+                            let ms = self
+                                .last_broadcast_sent
+                                .map(|t| t.elapsed().as_millis() as u32)
+                                .unwrap_or(1)
+                                .max(1);
+                            if let Some(existing) = entries
+                                .iter_mut()
+                                .find(|e| e.address == src_addr)
+                            {
+                                existing.latency_ms = Some(ms);
+                                existing.info = Some(info);
+                            } else {
+                                let mut disc = ServerBrowserEntry::new(src_addr);
+                                disc.is_discovered = true;
+                                disc.latency_ms = Some(ms);
+                                disc.info = Some(info);
+                                entries.push(disc);
                             }
                         }
                     }
@@ -211,6 +250,7 @@ pub struct MpClient {
     map_download: Option<ChunkDownloadState>,
     local_model_bundle: Option<(u64, String, Vec<u8>)>,
     pending_model_upload_offset: Option<(u64, usize)>,
+    pending_upload_retry_offsets: VecDeque<usize>,
     model_downloads: HashMap<u64, ChunkDownloadState>,
     input_seq: u32,
     send_accum: f32,
@@ -299,6 +339,7 @@ impl MpClient {
             map_download: None,
             local_model_bundle,
             pending_model_upload_offset: None,
+            pending_upload_retry_offsets: VecDeque::new(),
             model_downloads: HashMap::new(),
             input_seq: 1,
             send_accum: 0.0,
@@ -429,6 +470,16 @@ impl MpClient {
                 hi += 1;
             }
         }
+        for d in &mut self.world.destructibles {
+            d.hit_flash = (d.hit_flash - dt * 6.0).max(0.0);
+        }
+        for e in &mut self.world.enemies {
+            e.hit_flash = (e.hit_flash - dt * 4.5).max(0.0);
+            e.attack_anim_timer = (e.attack_anim_timer - dt).max(0.0);
+            if e.alive && (e.velocity.x.abs() + e.velocity.z.abs() > 0.25) {
+                e.walk_phase = (e.walk_phase + dt * 7.2) % std::f32::consts::TAU;
+            }
+        }
 
         // Poll incoming UDP packets
         self.poll_packets(&mut audio_ev);
@@ -542,13 +593,32 @@ impl MpClient {
             }
         }
 
-        // Stream custom player model upload to server (<= 10 MB) when requested
-        if let Some((up_hash, ref mut up_off)) = self.pending_model_upload_offset {
-            if self.match_info.allow_custom_models {
-                if let Some((h, name, bundle)) = &self.local_model_bundle {
+        // Stream custom player model upload (and retry lost WAN UDP chunks) to server (<= 10 MB)
+        if self.match_info.allow_custom_models {
+            if let Some((h, name, bundle)) = &self.local_model_bundle {
+                let mut sent = 0;
+                while sent < 6 {
+                    let Some(off) = self.pending_upload_retry_offsets.pop_front() else {
+                        break;
+                    };
+                    if off < bundle.len() {
+                        let end = (off + MODEL_CHUNK_SIZE).min(bundle.len());
+                        let pkt = ClientMsg::ModelUploadChunk {
+                            model_hash: *h,
+                            model_name: name.clone(),
+                            offset: off,
+                            total_len: bundle.len(),
+                            data: bundle[off..end].to_vec(),
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&pkt) {
+                            let _ = self.socket.send(&bytes);
+                        }
+                        sent += 1;
+                    }
+                }
+                if let Some((up_hash, ref mut up_off)) = self.pending_model_upload_offset {
                     if *h == up_hash {
-                        let mut sent = 0;
-                        while *up_off < bundle.len() && sent < 12 {
+                        while *up_off < bundle.len() && sent < 6 {
                             let end = (*up_off + MODEL_CHUNK_SIZE).min(bundle.len());
                             let pkt = ClientMsg::ModelUploadChunk {
                                 model_hash: up_hash,
@@ -569,12 +639,14 @@ impl MpClient {
                     } else {
                         self.pending_model_upload_offset = None;
                     }
-                } else {
-                    self.pending_model_upload_offset = None;
                 }
             } else {
                 self.pending_model_upload_offset = None;
+                self.pending_upload_retry_offsets.clear();
             }
+        } else {
+            self.pending_model_upload_offset = None;
+            self.pending_upload_retry_offsets.clear();
         }
 
         // Pull missing chunks for other players' custom models (<= 10 MB)
@@ -704,8 +776,27 @@ impl MpClient {
             ServerMsg::RequestModelUpload { model_hash } => {
                 if self.match_info.allow_custom_models {
                     if let Some((h, _, _)) = &self.local_model_bundle {
-                        if *h == model_hash {
+                        if *h == model_hash && self.pending_model_upload_offset.is_none() {
                             self.pending_model_upload_offset = Some((model_hash, 0));
+                            self.pending_upload_retry_offsets.clear();
+                        }
+                    }
+                }
+            }
+            ServerMsg::RequestModelUploadChunks {
+                model_hash,
+                offsets,
+            } => {
+                if self.match_info.allow_custom_models {
+                    if let Some((h, _, _)) = &self.local_model_bundle {
+                        if *h == model_hash {
+                            for off in offsets {
+                                if !self.pending_upload_retry_offsets.contains(&off)
+                                    && self.pending_upload_retry_offsets.len() < 128
+                                {
+                                    self.pending_upload_retry_offsets.push_back(off);
+                                }
+                            }
                         }
                     }
                 }
@@ -858,6 +949,63 @@ impl MpClient {
                         pk.active = *act;
                     }
                 }
+                let mut destr_changed = false;
+                for (i, &alive) in snap.destructibles_alive.iter().enumerate() {
+                    if let Some(d) = self.world.destructibles.get_mut(i) {
+                        if d.alive != alive {
+                            destr_changed = true;
+                            if d.alive && !alive && d.def.kind == crate::level::DestructibleKind::Crate {
+                                let c = d.center();
+                                for k in 0..8 {
+                                    let a = k as f32 * 0.785;
+                                    self.world.particles.push(crate::game::Particle {
+                                        position: c,
+                                        velocity: Vec3::new(a.cos() * 3.8, 3.2, a.sin() * 3.8),
+                                        life: 0.35,
+                                        size: 0.08,
+                                        tex: TextureKind::WoodPlanks as u32,
+                                    });
+                                }
+                            }
+                            d.alive = alive;
+                        }
+                    }
+                }
+                if destr_changed {
+                    self.rebuild_solid_blocks();
+                }
+                for (i, ns) in snap.enemies.iter().enumerate() {
+                    if let Some(e) = self.world.enemies.get_mut(i) {
+                        if e.alive && !ns.alive {
+                            let c = e.center();
+                            for k in 0..10 {
+                                let a = k as f32 * 0.628;
+                                self.world.particles.push(crate::game::Particle {
+                                    position: c,
+                                    velocity: Vec3::new(a.cos() * 4.0, 3.6, a.sin() * 4.0),
+                                    life: 0.38,
+                                    size: 0.09,
+                                    tex: TextureKind::CrimsonPortal as u32,
+                                });
+                            }
+                        }
+                        e.position = Vec3::from_array(ns.position);
+                        e.yaw = ns.yaw;
+                        e.alive = ns.alive;
+                        e.emerge_progress = ns.emerge_progress;
+                        if ns.hit_flash {
+                            e.hit_flash = e.hit_flash.max(0.6);
+                        }
+                        if ns.attacking {
+                            e.attack_anim_timer = e.attack_anim_timer.max(0.28);
+                        }
+                        e.velocity = if ns.moving {
+                            Vec3::new(1.0, 0.0, 0.0)
+                        } else {
+                            Vec3::ZERO
+                        };
+                    }
+                }
                 #[cfg(feature = "client")]
                 if snap.allow_custom_models {
                     let max_bundle = MAX_CUSTOM_MODEL_BYTES + MAX_MODEL_RIG_BYTES + 12;
@@ -881,6 +1029,9 @@ impl MpClient {
                                 },
                             );
                         }
+                    }
+                    if crate::level::glb::take_peer_textures_dirty() {
+                        self.textures_need_reload = true;
                     }
                 }
                 self.remote_players = snap.players;
@@ -981,6 +1132,11 @@ impl MpClient {
         for m in &self.world.movers {
             self.level_solid_blocks.push(m.as_block());
         }
+        for d in &self.world.destructibles {
+            if d.alive {
+                self.level_solid_blocks.push(d.as_block());
+            }
+        }
     }
 
     pub fn collect_render_lights(&self, muzzle_flash: f32) -> Vec<PointLight> {
@@ -1006,13 +1162,13 @@ impl MpClient {
     pub fn build_dynamic_mesh(&self) -> (Vec<crate::level::Vertex>, Vec<u32>) {
         let (mut verts, mut idx) = self.world.build_dynamic_mesh(&self.level);
 
-        // Render network projectiles (nails & rockets from server)
+        // Render network projectiles (nails, rockets & monster bolts from server)
         for pr in &self.net_projectiles {
             let p = Vec3::from_array(pr.pos);
-            let (r, tex) = if pr.kind == 1 {
-                (0.14, TextureKind::Lava as u32)
-            } else {
-                (0.07, TextureKind::HazardFloor as u32)
+            let (r, tex) = match pr.kind {
+                1 => (0.14, TextureKind::Lava as u32),
+                2 => (0.11, TextureKind::PlasmaCore as u32),
+                _ => (0.07, TextureKind::HazardFloor as u32),
             };
             push_textured_box(
                 &mut verts,
@@ -1067,10 +1223,11 @@ impl MpClient {
             let mag_drop = if reloading { reload_arch.powf(1.2) } else { 0.0 };
 
             #[cfg(feature = "client")]
-            let drew_glb = if self.use_glb_model {
+            let drew_glb = if self.use_glb_model || (self.match_info.allow_custom_models && rp.model_hash != 0) {
                 crate::level::glb::with_model_for_hash(
                     rp.model_hash,
                     self.match_info.allow_custom_models,
+                    self.use_glb_model,
                     |opt_glb_tex| {
                         if let Some((glb, model_tex)) = opt_glb_tex {
                             let pose = crate::level::glb::PlayerAnimPose {

@@ -1,12 +1,16 @@
 pub mod arena;
 pub mod client;
 pub mod config;
+pub mod host;
 pub mod protocol;
 pub mod web;
 
 pub use arena::ArenaServer;
 pub use client::{MpAudioEvents, MpClient, MpConnStatus, ServerBrowser, ServerBrowserEntry};
 pub use config::{MatchMode, ServerConfig};
+pub use host::{
+    default_host_data_dir, detect_lan_ip, HostMatchConfig, HostNetStatus, HostedServerHandle,
+};
 pub use protocol::{
     player_color_rgb, MatchState, RemotePlayerState, ServerInfo, DEFAULT_GAME_PORT,
     DEFAULT_HTTP_PORT, PLAYER_COLORS,
@@ -457,6 +461,290 @@ mod tests {
             let _ = srv.tick(0.05);
         }
         assert!(srv.pickups[p_idx].active);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn destructible_barrels_chain_explode_in_arena_server() {
+        let dir = temp_server_dir("destr_barrels");
+        let mut srv = ArenaServer::new(&dir, None).expect("init server");
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40041);
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "Boomer".to_string(),
+                color_idx: 0,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+        srv.level_blocks_static = vec![crate::level::Block::new(
+            1,
+            [-20.0, -1.0, -20.0],
+            [20.0, 0.0, 20.0],
+            0,
+            0,
+            0,
+        )];
+        srv.movers.clear();
+        srv.enemies.clear();
+        {
+            let p = srv.players.get_mut(&1).unwrap();
+            p.player.center = glam::Vec3::new(0.0, 0.95, 0.0);
+        }
+        let eye = srv.players.get(&1).unwrap().player.eye_position();
+        srv.destructibles.clear();
+        srv.destructibles.push(crate::game::DestructibleRuntime {
+            def: crate::level::DestructibleSpawn {
+                id: 1,
+                position: [0.0, 0.0, -3.0],
+                kind: crate::level::DestructibleKind::Barrel,
+            },
+            hp: 10,
+            alive: true,
+            hit_flash: 0.0,
+        });
+        srv.destructibles.push(crate::game::DestructibleRuntime {
+            def: crate::level::DestructibleSpawn {
+                id: 2,
+                position: [1.5, 0.0, -3.0],
+                kind: crate::level::DestructibleKind::Barrel,
+            },
+            hp: 25,
+            alive: true,
+            hit_flash: 0.0,
+        });
+        srv.destructibles.push(crate::game::DestructibleRuntime {
+            def: crate::level::DestructibleSpawn {
+                id: 3,
+                position: [-1.5, 0.0, -3.0],
+                kind: crate::level::DestructibleKind::Crate,
+            },
+            hp: 25,
+            alive: true,
+            hit_flash: 0.0,
+        });
+
+        let target = srv.destructibles[0].center();
+        let dy = target.y - eye.y;
+        let dz = (eye.z - target.z).max(0.1);
+        let pitch = dy.atan2(dz);
+
+        // Aim directly at barrel #1 center and fire Shotgun
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Input(ClientInputPacket {
+                seq: 1,
+                forward: 0.0,
+                right: 0.0,
+                jump_held: false,
+                crouch_held: false,
+                yaw: 0.0,
+                pitch,
+                weapon: 0,
+                firing: true,
+                reload: false,
+                dash: false,
+                use_pressed: false,
+            }),
+        );
+        let pkts = srv.tick(0.05);
+        assert!(srv.destructibles.iter().all(|d| !d.alive));
+        let snap = pkts
+            .iter()
+            .find_map(|(_, m)| match m {
+                ServerMsg::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .expect("snapshot emitted");
+        assert_eq!(snap.destructibles_alive, vec![false, false, false]);
+        assert!(snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.kind, NetEventKind::Explosion { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incomplete_model_upload_requests_missing_chunks_and_recovers() {
+        let dir = temp_server_dir("model_retry");
+        let mut srv = ArenaServer::new(&dir, None).expect("init server");
+        let json_chunk_len: u32 = 2400;
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(20 + json_chunk_len).to_le_bytes());
+        glb.extend_from_slice(&json_chunk_len.to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        glb.extend_from_slice(b"{}");
+        glb.resize((20 + json_chunk_len) as usize, b' ');
+
+        let bundle = encode_model_bundle(&glb, b"{\"target_height\":1.85}").unwrap();
+        let m_hash = hash_bytes_fnv1a(&bundle);
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40042);
+
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "Uploader".to_string(),
+                color_idx: 1,
+                model_hash: m_hash,
+                model_name: "hero.glb".to_string(),
+                model_bytes: bundle.len(),
+            },
+        );
+
+        let chunks: Vec<_> = bundle.chunks(MODEL_CHUNK_SIZE).collect();
+        assert!(chunks.len() >= 3);
+        // Simulate WAN UDP loss of chunk #1
+        for (ci, ch) in chunks.iter().enumerate() {
+            if ci == 1 {
+                continue;
+            }
+            let _ = srv.handle_packet(
+                addr,
+                ClientMsg::ModelUploadChunk {
+                    model_hash: m_hash,
+                    model_name: "hero.glb".to_string(),
+                    offset: ci * MODEL_CHUNK_SIZE,
+                    total_len: bundle.len(),
+                    data: ch.to_vec(),
+                },
+            );
+        }
+        assert_eq!(srv.players.get(&1).unwrap().model_hash, 0);
+
+        let mut requested_missing = Vec::new();
+        for _ in 0..4 {
+            for (_, msg) in srv.tick(0.1) {
+                if let ServerMsg::RequestModelUploadChunks {
+                    model_hash,
+                    offsets,
+                } = msg
+                {
+                    if model_hash == m_hash {
+                        requested_missing.extend(offsets);
+                    }
+                }
+            }
+        }
+        assert!(requested_missing.contains(&MODEL_CHUNK_SIZE));
+
+        // Client resends the missing chunk
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::ModelUploadChunk {
+                model_hash: m_hash,
+                model_name: "hero.glb".to_string(),
+                offset: MODEL_CHUNK_SIZE,
+                total_len: bundle.len(),
+                data: chunks[1].to_vec(),
+            },
+        );
+        assert!(srv.custom_models.contains_key(&m_hash));
+        assert_eq!(srv.players.get(&1).unwrap().model_hash, m_hash);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enemies_chase_attack_and_die_on_arena_server() {
+        let dir = temp_server_dir("arena_enemies");
+        let mut srv = ArenaServer::new(&dir, None).expect("init server");
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40043);
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "Slayer".to_string(),
+                color_idx: 0,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+        srv.level_blocks_static = vec![crate::level::Block::new(
+            1,
+            [-20.0, -1.0, -20.0],
+            [20.0, 0.0, 20.0],
+            0,
+            0,
+            0,
+        )];
+        srv.movers.clear();
+        srv.destructibles.clear();
+        srv.enemies = vec![crate::game::EnemyRuntime {
+            id: 1,
+            kind: crate::level::EnemyKind::Grunt,
+            position: glam::Vec3::new(0.0, 0.0, -4.0),
+            velocity: glam::Vec3::ZERO,
+            knockback: glam::Vec3::ZERO,
+            yaw: 0.0,
+            hp: 20,
+            ai_state: crate::game::EnemyAiState::Patrol,
+            patrol_origin: glam::Vec3::new(0.0, 0.0, -4.0),
+            patrol_dir: 1.0,
+            attack_cooldown: 0.05,
+            attack_anim_timer: 0.0,
+            hit_flash: 0.0,
+            walk_phase: 0.0,
+            alive: true,
+            emerge_progress: 1.0,
+            in_liquid_tex: None,
+            liquid_surface_y: 0.0,
+            ripple_timer: 0.0,
+        }];
+        {
+            let p = srv.players.get_mut(&1).unwrap();
+            p.player.center = glam::Vec3::new(0.0, 0.95, 0.0);
+        }
+
+        // Tick -> enemy acquires LOS, enters Chase, and fires a bolt
+        let _ = srv.tick(0.08);
+        assert_eq!(srv.enemies[0].ai_state, crate::game::EnemyAiState::Chase);
+        assert!(srv.projectiles.iter().any(|pr| pr.kind == 2));
+
+        // Player aims directly at enemy center with Shotgun and kills it
+        let eye = srv.players.get(&1).unwrap().player.eye_position();
+        let target = srv.enemies[0].center();
+        let diff = target - eye;
+        let horiz = glam::Vec2::new(diff.x, diff.z).length().max(0.1);
+        let yaw = diff.x.atan2(-diff.z);
+        let pitch = diff.y.atan2(horiz);
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Input(ClientInputPacket {
+                seq: 1,
+                forward: 0.0,
+                right: 0.0,
+                jump_held: false,
+                crouch_held: false,
+                yaw,
+                pitch,
+                weapon: 0,
+                firing: true,
+                reload: false,
+                dash: false,
+                use_pressed: false,
+            }),
+        );
+        let pkts = srv.tick(0.05);
+        assert!(!srv.enemies[0].alive);
+        assert!(srv.players.get(&1).unwrap().frags >= 1);
+        let snap = pkts
+            .iter()
+            .find_map(|(_, m)| match m {
+                ServerMsg::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .expect("snapshot");
+        assert_eq!(snap.enemies.len(), 1);
+        assert!(!snap.enemies[0].alive);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,0 +1,41 @@
+name: Build & Release AppImage
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux audio/windowing deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev curl
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download appimagetool
+        run: |
+          mkdir -p tools
+          curl -fsSL -o tools/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x tools/appimagetool-x86_64.AppImage
+
+      - name: Run tests & build AppImage
+        run: |
+          cargo test --locked
+          OFFLINE=0 APPIMAGE_EXTRACT_AND_RUN=1 ./build_appimage.sh
+
+      - name: Upload GitHub Release asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: giertka-*-x86_64.AppImage

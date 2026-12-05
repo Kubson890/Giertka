@@ -14,10 +14,7 @@ RUN useradd --create-home --shell /bin/bash giertka
 WORKDIR /app
 
 COPY --from=builder /src/target/release/giertka-server /usr/local/bin/giertka-server
-COPY assets/levels /app/seed_maps
-
-RUN mkdir -p /data && chown -R giertka:giertka /data /app
-USER giertka
+RUN mkdir -p /data /app/seed_maps && chown -R giertka:giertka /data /app
 
 ENV GIERTKA_DATA_DIR=/data \
     GIERTKA_SEED_DIR=/app/seed_maps \
@@ -28,4 +25,4 @@ VOLUME ["/data"]
 EXPOSE 27960/udp
 EXPOSE 27961/tcp
 
-ENTRYPOINT ["/usr/local/bin/giertka-server"]
+ENTRYPOINT ["/bin/sh", "-c", "mkdir -p /data/maps /data/models && chown -R giertka:giertka /data && exec setpriv --reuid=$(id -u giertka) --regid=$(id -g giertka) --clear-groups /usr/local/bin/giertka-server"]

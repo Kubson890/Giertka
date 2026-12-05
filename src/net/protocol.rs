@@ -244,6 +244,17 @@ pub struct NetProjectile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetEnemyState {
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub alive: bool,
+    pub hit_flash: bool,
+    pub attacking: bool,
+    pub moving: bool,
+    pub emerge_progress: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NetEventKind {
     Shot {
         shooter_id: u32,
@@ -305,6 +316,10 @@ pub struct ServerSnapshot {
     pub players: Vec<RemotePlayerState>,
     pub projectiles: Vec<NetProjectile>,
     pub pickups_active: Vec<bool>,
+    #[serde(default)]
+    pub destructibles_alive: Vec<bool>,
+    #[serde(default)]
+    pub enemies: Vec<NetEnemyState>,
     pub mover_progress: Vec<f32>,
     pub mover_angles: Vec<f32>,
     pub events: Vec<NetEvent>,
@@ -335,6 +350,10 @@ pub enum ServerMsg {
     },
     RequestModelUpload {
         model_hash: u64,
+    },
+    RequestModelUploadChunks {
+        model_hash: u64,
+        offsets: Vec<usize>,
     },
     ModelChunk {
         model_hash: u64,

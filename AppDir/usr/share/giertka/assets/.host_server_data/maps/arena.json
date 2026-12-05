@@ -1,0 +1,1644 @@
+{
+  "name": "Quake Test Arena",
+  "player_spawn": [
+    0.0,
+    0.5,
+    8.0
+  ],
+  "player_yaw": 0.0,
+  "time_hour": 20.0,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "",
+      "min": [
+        -14.0,
+        -1.0,
+        -14.0
+      ],
+      "max": [
+        14.0,
+        0.0,
+        14.0
+      ],
+      "tex_sides": 1,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 2,
+      "name": "",
+      "min": [
+        -15.0,
+        0.0,
+        -15.0
+      ],
+      "max": [
+        -14.0,
+        9.0,
+        15.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 3,
+      "name": "",
+      "min": [
+        14.0,
+        0.0,
+        -15.0
+      ],
+      "max": [
+        15.0,
+        9.0,
+        6.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 4,
+      "name": "",
+      "min": [
+        14.0,
+        3.2,
+        6.0
+      ],
+      "max": [
+        15.0,
+        9.0,
+        10.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 5,
+      "name": "",
+      "min": [
+        14.0,
+        0.0,
+        10.0
+      ],
+      "max": [
+        15.0,
+        9.0,
+        15.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 6,
+      "name": "",
+      "min": [
+        14.0,
+        -1.0,
+        5.0
+      ],
+      "max": [
+        19.0,
+        0.0,
+        11.0
+      ],
+      "tex_sides": 1,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 7,
+      "name": "",
+      "min": [
+        14.0,
+        3.2,
+        5.0
+      ],
+      "max": [
+        19.0,
+        4.0,
+        11.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 8,
+      "name": "",
+      "min": [
+        18.0,
+        0.0,
+        5.0
+      ],
+      "max": [
+        19.0,
+        3.5,
+        11.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 9,
+      "name": "",
+      "min": [
+        15.0,
+        0.0,
+        5.0
+      ],
+      "max": [
+        18.0,
+        3.5,
+        6.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 10,
+      "name": "",
+      "min": [
+        15.0,
+        0.0,
+        10.0
+      ],
+      "max": [
+        18.0,
+        3.5,
+        11.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 11,
+      "name": "",
+      "min": [
+        -14.0,
+        0.0,
+        -15.0
+      ],
+      "max": [
+        14.0,
+        9.0,
+        -14.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 12,
+      "name": "",
+      "min": [
+        -14.0,
+        0.0,
+        14.0
+      ],
+      "max": [
+        14.0,
+        9.0,
+        15.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 14,
+      "name": "",
+      "min": [
+        -13.0,
+        0.0,
+        5.0
+      ],
+      "max": [
+        -7.5,
+        1.4,
+        5.4
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 15,
+      "name": "",
+      "min": [
+        -13.0,
+        0.0,
+        9.6
+      ],
+      "max": [
+        -7.5,
+        1.4,
+        10.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 16,
+      "name": "",
+      "min": [
+        -13.0,
+        0.0,
+        5.4
+      ],
+      "max": [
+        -12.6,
+        1.4,
+        9.6
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 17,
+      "name": "",
+      "min": [
+        -7.9,
+        0.0,
+        5.4
+      ],
+      "max": [
+        -7.5,
+        1.4,
+        9.6
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 18,
+      "name": "",
+      "min": [
+        -7.5,
+        0.0,
+        6.2
+      ],
+      "max": [
+        -6.6,
+        0.7,
+        8.8
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 19,
+      "name": "",
+      "min": [
+        -12.6,
+        0.0,
+        5.4
+      ],
+      "max": [
+        -7.9,
+        1.32,
+        9.6
+      ],
+      "tex_sides": 70,
+      "tex_top": 70,
+      "tex_bottom": 70,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 20,
+      "name": "",
+      "min": [
+        10.0,
+        0.0,
+        5.0
+      ],
+      "max": [
+        15.5,
+        1.4,
+        5.4
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 21,
+      "name": "",
+      "min": [
+        10.0,
+        0.0,
+        9.6
+      ],
+      "max": [
+        15.5,
+        1.4,
+        10.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 22,
+      "name": "",
+      "min": [
+        10.0,
+        0.0,
+        5.4
+      ],
+      "max": [
+        10.4,
+        1.4,
+        9.6
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 23,
+      "name": "",
+      "min": [
+        15.1,
+        0.0,
+        5.4
+      ],
+      "max": [
+        15.5,
+        1.4,
+        9.6
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 24,
+      "name": "",
+      "min": [
+        9.1,
+        0.0,
+        6.2
+      ],
+      "max": [
+        10.0,
+        0.7,
+        8.8
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 25,
+      "name": "",
+      "min": [
+        10.4,
+        0.0,
+        5.4
+      ],
+      "max": [
+        15.1,
+        1.32,
+        9.6
+      ],
+      "tex_sides": 11,
+      "tex_top": 11,
+      "tex_bottom": 11,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 26,
+      "name": "",
+      "min": [
+        -12.0,
+        0.0,
+        -12.0
+      ],
+      "max": [
+        12.0,
+        2.5,
+        -6.0
+      ],
+      "tex_sides": 0,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 27,
+      "name": "",
+      "min": [
+        -2.5,
+        2.0,
+        -6.0
+      ],
+      "max": [
+        2.5,
+        2.5,
+        2.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 28,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -1.0
+      ],
+      "max": [
+        -6.0,
+        0.416,
+        0.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 29,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -2.0
+      ],
+      "max": [
+        -6.0,
+        0.832,
+        -1.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 30,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -3.0
+      ],
+      "max": [
+        -6.0,
+        1.248,
+        -2.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 31,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -4.0
+      ],
+      "max": [
+        -6.0,
+        1.664,
+        -3.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 32,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -5.0
+      ],
+      "max": [
+        -6.0,
+        2.08,
+        -4.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 33,
+      "name": "",
+      "min": [
+        -10.0,
+        0.0,
+        -6.0
+      ],
+      "max": [
+        -6.0,
+        2.496,
+        -5.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 34,
+      "name": "",
+      "min": [
+        6.0,
+        0.0,
+        2.0
+      ],
+      "max": [
+        9.0,
+        1.0,
+        5.0
+      ],
+      "tex_sides": 2,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 35,
+      "name": "",
+      "min": [
+        6.5,
+        0.0,
+        -3.0
+      ],
+      "max": [
+        9.5,
+        2.0,
+        -0.5
+      ],
+      "tex_sides": 2,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 36,
+      "name": "",
+      "min": [
+        10.0,
+        0.0,
+        -6.0
+      ],
+      "max": [
+        13.0,
+        2.5,
+        1.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "RampNegZ",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 37,
+      "name": "",
+      "min": [
+        -5.5,
+        0.0,
+        3.0
+      ],
+      "max": [
+        -1.6,
+        4.0,
+        4.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 38,
+      "name": "",
+      "min": [
+        1.6,
+        0.0,
+        3.0
+      ],
+      "max": [
+        5.5,
+        4.0,
+        4.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 39,
+      "name": "",
+      "min": [
+        -5.5,
+        2.8,
+        3.0
+      ],
+      "max": [
+        5.5,
+        4.2,
+        4.5
+      ],
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 44,
+      "name": "",
+      "min": [
+        -14.0,
+        3.1,
+        -12.0
+      ],
+      "max": [
+        -10.5,
+        3.65,
+        -3.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 62,
+      "name": "",
+      "min": [
+        -3.0,
+        -0.2,
+        -3.0
+      ],
+      "max": [
+        3.0,
+        0.1,
+        -0.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 5,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 63,
+      "name": "",
+      "min": [
+        -14.0,
+        8.0,
+        -14.0
+      ],
+      "max": [
+        14.0,
+        9.0,
+        -8.0
+      ],
+      "tex_sides": 1,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 64,
+      "name": "",
+      "min": [
+        -14.0,
+        8.0,
+        8.0
+      ],
+      "max": [
+        14.0,
+        9.0,
+        14.0
+      ],
+      "tex_sides": 1,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    }
+  ],
+  "lights": [
+    {
+      "position": [
+        0.0,
+        2.2,
+        -1.7
+      ],
+      "color": [
+        1.0,
+        0.42,
+        0.12
+      ],
+      "intensity": 2.2,
+      "radius": 13.0
+    },
+    {
+      "position": [
+        -8.0,
+        5.0,
+        -9.0
+      ],
+      "color": [
+        0.65,
+        0.78,
+        1.0
+      ],
+      "intensity": 1.5,
+      "radius": 16.0
+    },
+    {
+      "position": [
+        7.5,
+        5.0,
+        4.0
+      ],
+      "color": [
+        1.0,
+        0.85,
+        0.65
+      ],
+      "intensity": 1.4,
+      "radius": 16.0
+    },
+    {
+      "position": [
+        0.0,
+        6.0,
+        9.0
+      ],
+      "color": [
+        0.85,
+        0.9,
+        1.0
+      ],
+      "intensity": 1.3,
+      "radius": 15.0
+    }
+  ],
+  "movers": [
+    {
+      "id": 13,
+      "tag": "secret_east",
+      "kind": "SecretWall",
+      "min": [
+        14.0,
+        0.0,
+        6.0
+      ],
+      "max": [
+        15.0,
+        3.2,
+        10.0
+      ],
+      "open_offset": [
+        2.8,
+        0.0,
+        3.8
+      ],
+      "speed": 2.8,
+      "wait_time": 9999.0,
+      "auto_open": false,
+      "tex_sides": 0,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 40,
+      "tag": "gate_door",
+      "kind": "Door",
+      "min": [
+        -1.6,
+        0.0,
+        3.45
+      ],
+      "max": [
+        1.6,
+        2.8,
+        4.05
+      ],
+      "open_offset": [
+        0.0,
+        2.65,
+        0.0
+      ],
+      "speed": 4.5,
+      "wait_time": 2.5,
+      "auto_open": true,
+      "tex_sides": 2,
+      "tex_top": 3,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 41,
+      "tag": "west_lift",
+      "kind": "Lift",
+      "min": [
+        -13.5,
+        0.0,
+        -3.5
+      ],
+      "max": [
+        -10.5,
+        0.45,
+        -0.5
+      ],
+      "open_offset": [
+        0.0,
+        3.2,
+        0.0
+      ],
+      "speed": 3.0,
+      "wait_time": 3.0,
+      "auto_open": false,
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 42,
+      "tag": "east_patrol",
+      "kind": "LoopPlatform",
+      "min": [
+        10.0,
+        2.65,
+        -7.0
+      ],
+      "max": [
+        13.0,
+        3.05,
+        -4.0
+      ],
+      "open_offset": [
+        -5.5,
+        0.0,
+        0.0
+      ],
+      "speed": 2.4,
+      "wait_time": 0.65,
+      "auto_open": false,
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "required_key": null
+    }
+  ],
+  "triggers": [
+    {
+      "id": 43,
+      "position": [
+        -13.7,
+        1.3,
+        0.5
+      ],
+      "target_tag": "west_lift",
+      "kind": "UseButton",
+      "one_shot": false,
+      "yaw": -1.5707964
+    }
+  ],
+  "enemies": [
+    {
+      "id": 45,
+      "position": [
+        -3.5,
+        2.55,
+        -8.5
+      ],
+      "yaw": 0.0,
+      "kind": "Grunt"
+    },
+    {
+      "id": 46,
+      "position": [
+        7.5,
+        0.05,
+        -5.0
+      ],
+      "yaw": -0.4,
+      "kind": "Grunt"
+    },
+    {
+      "id": 47,
+      "position": [
+        0.0,
+        2.55,
+        -1.5
+      ],
+      "yaw": 0.0,
+      "kind": "Fiend"
+    },
+    {
+      "id": 48,
+      "position": [
+        6.5,
+        2.55,
+        -9.0
+      ],
+      "yaw": 0.2,
+      "kind": "Ogre"
+    },
+    {
+      "id": 49,
+      "position": [
+        -10.25,
+        0.0,
+        7.5
+      ],
+      "yaw": 0.0,
+      "kind": "Titan"
+    }
+  ],
+  "pickups": [
+    {
+      "id": 50,
+      "position": [
+        -8.0,
+        0.4,
+        2.0
+      ],
+      "kind": "Ammo"
+    },
+    {
+      "id": 51,
+      "position": [
+        7.5,
+        1.4,
+        3.5
+      ],
+      "kind": "Armor"
+    },
+    {
+      "id": 52,
+      "position": [
+        0.0,
+        2.9,
+        -10.0
+      ],
+      "kind": "Health"
+    },
+    {
+      "id": 53,
+      "position": [
+        -12.2,
+        4.1,
+        -9.5
+      ],
+      "kind": "Haste"
+    },
+    {
+      "id": 54,
+      "position": [
+        16.5,
+        0.55,
+        8.0
+      ],
+      "kind": "QuadDamage"
+    },
+    {
+      "id": 55,
+      "position": [
+        -8.0,
+        0.45,
+        -3.5
+      ],
+      "kind": "WeaponNailgun"
+    },
+    {
+      "id": 56,
+      "position": [
+        8.0,
+        2.45,
+        -1.8
+      ],
+      "kind": "WeaponRocketLauncher"
+    },
+    {
+      "id": 57,
+      "position": [
+        -12.2,
+        4.1,
+        -4.8
+      ],
+      "kind": "WeaponRailgun"
+    }
+  ],
+  "exits": [
+    {
+      "id": 65,
+      "name": "",
+      "min": [
+        -1.2,
+        2.5,
+        -13.4
+      ],
+      "max": [
+        1.2,
+        5.1,
+        -12.7
+      ],
+      "next_map": "citadel.json",
+      "tex_frame": 9,
+      "tex_base": 19,
+      "tex_trim": 23,
+      "tex_core": 12,
+      "tex_accent": 41,
+      "frame_detached": false,
+      "required_key": null
+    }
+  ],
+  "jump_pads": [
+    {
+      "id": 66,
+      "name": "",
+      "position": [
+        4.8,
+        0.02,
+        0.8
+      ],
+      "velocity": [
+        0.0,
+        13.8,
+        -5.6
+      ],
+      "radius": 1.15,
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_core": 5,
+      "base_detached": false
+    }
+  ],
+  "teleporters": [
+    {
+      "id": 67,
+      "name": "",
+      "source": [
+        -11.8,
+        0.02,
+        11.2
+      ],
+      "target": [
+        -12.2,
+        3.7,
+        -5.5
+      ],
+      "target_yaw": 0.0,
+      "radius": 1.05,
+      "tex_pillars": 9,
+      "tex_base": 1,
+      "tex_core": 12,
+      "frame_detached": false
+    }
+  ],
+  "destructibles": [
+    {
+      "id": 58,
+      "position": [
+        6.2,
+        0.0,
+        -4.5
+      ],
+      "kind": "Barrel"
+    },
+    {
+      "id": 59,
+      "position": [
+        -2.2,
+        2.55,
+        -8.2
+      ],
+      "kind": "Barrel"
+    },
+    {
+      "id": 60,
+      "position": [
+        -5.5,
+        0.0,
+        2.5
+      ],
+      "kind": "Crate"
+    },
+    {
+      "id": 61,
+      "position": [
+        5.5,
+        0.0,
+        2.2
+      ],
+      "kind": "Crate"
+    }
+  ],
+  "next_id": 68
+}

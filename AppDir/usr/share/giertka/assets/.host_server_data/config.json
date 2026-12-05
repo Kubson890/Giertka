@@ -1,0 +1,18 @@
+{
+  "server_name": "Arena: Gladiator",
+  "motd": "Witaj na arenie! LPM: Strzał | Shift: Dash | Tab: Wyniki",
+  "mode": "Deathmatch",
+  "max_players": 8,
+  "frag_limit": 20,
+  "time_limit_secs": 300.0,
+  "respawn_delay": 2.2,
+  "pickup_respawn_secs": 18.0,
+  "gravity_scale": 1.0,
+  "active_map": "Test.json",
+  "map_rotation": [
+    "Test.json"
+  ],
+  "rounds_per_map": 1,
+  "allow_custom_models": true,
+  "admin_password": ""
+}

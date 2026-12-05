@@ -85,6 +85,19 @@
     border: 1px solid var(--accent2); padding: 10px 16px; border-radius: 6px;
     display: none; font-size: 13px; z-index: 99;
   }
+  .gate {
+    position: fixed; inset: 0; background: rgba(10, 12, 17, 0.96);
+    display: none; align-items: center; justify-content: center; z-index: 90; padding: 20px;
+  }
+  .gate-card {
+    width: 100%; max-width: 390px; background: var(--panel);
+    border: 2px solid var(--accent); border-radius: 10px; padding: 24px;
+  }
+  .setup-bar {
+    max-width: 1220px; margin: 16px auto 0; padding: 12px 18px;
+    background: #272013; border: 1px solid var(--accent); border-radius: 8px;
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
 </style>
 </head>
 <body>
@@ -94,11 +107,30 @@
     <div class="sub" id="hdrSub">Ładowanie statusu serwera...</div>
   </div>
   <div class="row" style="margin:0">
-    <input type="password" id="adminPass" placeholder="Hasło admina (jeśli ustawione)" style="width:210px">
+    <span class="badge" id="authBadge">Sprawdzanie...</span>
+    <button id="logoutBtn" style="display:none" onclick="logoutAdmin()">Wyloguj</button>
     <button onclick="apiAction('/api/match/restart')">↺ Restartuj Mecz</button>
     <button class="primary" onclick="apiAction('/api/match/next_map')">► Następna Mapa</button>
   </div>
 </header>
+
+<div class="gate" id="loginGate">
+  <div class="gate-card">
+    <h2 style="margin:0 0 8px; color:var(--accent)">Panel Administratora</h2>
+    <p class="sub" style="margin:0 0 14px">Podaj hasło administratora, aby zarządzać serwerem.</p>
+    <input type="password" id="loginPassInput" placeholder="Hasło administratora" onkeydown="if(event.key==='Enter')submitLogin()">
+    <div id="loginErr" style="color:#ff8f8f; font-size:13px; margin-top:8px; min-height:18px"></div>
+    <button class="primary" style="width:100%; margin-top:8px; padding:9px" onclick="submitLogin()">Zaloguj</button>
+  </div>
+</div>
+
+<div class="setup-bar" id="setupBar">
+  <div><b>Panel nie ma ustawionego hasła!</b> <span class="sub">Każdy znający port WWW może zmieniać ustawienia.</span></div>
+  <div class="row" style="margin:0">
+    <input type="password" id="quickPass" placeholder="Nowe hasło (min. 3 znaki)" style="width:210px" onkeydown="if(event.key==='Enter')setupPassword()">
+    <button class="primary" onclick="setupPassword()">Ustaw hasło</button>
+  </div>
+</div>
 
 <main>
   <section class="card">
@@ -169,7 +201,7 @@
       </div>
       <div>
         <label class="lbl">Hasło panelu admina (opcjonalne)</label>
-        <input type="text" id="cfgAdminPass" placeholder="puste = brak hasła">
+        <input type="password" id="cfgAdminPass" placeholder="puste = brak hasła">
       </div>
     </div>
     <div class="grid2">
@@ -198,12 +230,65 @@
 
 <script>
 let configLoaded = false;
+let savedAdminPass = localStorage.getItem('giertka_admin_pass') || '';
 
 function headers() {
   const h = { 'Content-Type': 'application/json' };
-  const pass = document.getElementById('adminPass').value;
-  if (pass) h['X-Admin-Pass'] = pass;
+  if (savedAdminPass) h['X-Admin-Pass'] = savedAdminPass;
   return h;
+}
+
+function showGate(show, msg='') {
+  document.getElementById('loginGate').style.display = show ? 'flex' : 'none';
+  document.getElementById('loginErr').textContent = msg;
+  if (show) setTimeout(() => document.getElementById('loginPassInput').focus(), 20);
+}
+
+async function submitLogin() {
+  const pass = document.getElementById('loginPassInput').value;
+  const r = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: pass })
+  });
+  const j = await r.json();
+  if (r.ok && j.authenticated) {
+    savedAdminPass = pass;
+    localStorage.setItem('giertka_admin_pass', pass);
+    document.getElementById('loginPassInput').value = '';
+    configLoaded = false;
+    showGate(false);
+    refreshStatus();
+  } else {
+    document.getElementById('loginErr').textContent = j.message || 'Błędne hasło';
+  }
+}
+
+async function setupPassword() {
+  const pass = document.getElementById('quickPass').value;
+  const r = await fetch('/api/auth/setup', {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ password: pass })
+  });
+  const j = await r.json();
+  if (r.ok) {
+    savedAdminPass = pass.trim();
+    localStorage.setItem('giertka_admin_pass', savedAdminPass);
+    document.getElementById('quickPass').value = '';
+    configLoaded = false;
+    toast(j.message || 'Ustawiono hasło');
+    refreshStatus();
+  } else {
+    toast(j.message || 'Błąd zapisu hasła', true);
+  }
+}
+
+function logoutAdmin() {
+  savedAdminPass = '';
+  localStorage.removeItem('giertka_admin_pass');
+  configLoaded = false;
+  refreshStatus();
 }
 
 function toast(msg, err=false) {
@@ -216,7 +301,35 @@ function toast(msg, err=false) {
 
 async function refreshStatus() {
   try {
-    const r = await fetch('/api/status');
+    const authRes = await fetch('/api/auth/state', { headers: headers() });
+    const auth = await authRes.json();
+    const badge = document.getElementById('authBadge');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const setupBar = document.getElementById('setupBar');
+
+    if (auth.password_set) {
+      badge.textContent = '🔒 Chroniony hasłem';
+      setupBar.style.display = 'none';
+      if (!auth.authenticated) {
+        logoutBtn.style.display = 'none';
+        document.getElementById('hdrSub').textContent = 'Wymagane logowanie administratora';
+        showGate(true);
+        return;
+      }
+      logoutBtn.style.display = 'inline-block';
+      showGate(false);
+    } else {
+      badge.textContent = '🔓 Brak hasła';
+      logoutBtn.style.display = 'none';
+      setupBar.style.display = 'flex';
+      showGate(false);
+    }
+
+    const r = await fetch('/api/status', { headers: headers() });
+    if (r.status === 401 || r.status === 403) {
+      showGate(true, 'Sesja wygasła — podaj hasło');
+      return;
+    }
     const data = await r.json();
     document.getElementById('hdrSub').textContent =
       `${data.config.server_name} | Port UDP: ${data.udp_port} | Stan: ${data.match_state}`;
@@ -309,15 +422,20 @@ async function saveConfig() {
     allow_custom_models: document.getElementById('cfgAllowCustomModels').checked
   };
   await apiAction('/api/config', body);
+  if (body.admin_password && body.admin_password !== '********') {
+    savedAdminPass = body.admin_password.trim();
+    localStorage.setItem('giertka_admin_pass', savedAdminPass);
+  } else if (!body.admin_password) {
+    savedAdminPass = '';
+    localStorage.removeItem('giertka_admin_pass');
+  }
   configLoaded = false;
 }
 
 async function uploadFiles(files) {
   for (const f of files) {
     const text = await f.text();
-    const pass = document.getElementById('adminPass').value;
-    const h = { 'Content-Type': 'application/json' };
-    if (pass) h['X-Admin-Pass'] = pass;
+    const h = headers();
     const r = await fetch(`/api/maps/upload?name=${encodeURIComponent(f.name)}`, {
       method: 'POST', headers: h, body: text
     });
