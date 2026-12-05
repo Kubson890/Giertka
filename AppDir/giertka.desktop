@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Giertka
+GenericName=Retro Arena FPS
+Comment=Retro Quake-style Arena FPS z edytorem map i multiplayerem
+Exec=giertka
+Icon=giertka
+Terminal=false
+Categories=Game;ActionGame;
+StartupNotify=true

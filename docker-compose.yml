@@ -1,0 +1,17 @@
+services:
+  giertka-server:
+    build: .
+    container_name: giertka-arena-server
+    restart: unless-stopped
+    ports:
+      - "27960:27960/udp"
+      - "27961:27961/tcp"
+    environment:
+      GIERTKA_DATA_DIR: /data
+      GIERTKA_SEED_DIR: /app/seed_maps
+      GIERTKA_UDP_PORT: "27960"
+      GIERTKA_HTTP_PORT: "27961"
+      # Opcjonalnie ustaw hasło do panelu WWW:
+      # GIERTKA_ADMIN_PASS: "tajnehaslo"
+    volumes:
+      - ./server_data:/data

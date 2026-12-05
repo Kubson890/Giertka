@@ -1,0 +1,15 @@
+{
+  "mouse_sensitivity": 0.0024,
+  "fov_deg": 82.0,
+  "master_volume": 1.0,
+  "muted": false,
+  "dither": false,
+  "difficulty": "Normal",
+  "player_name": "Gladiator",
+  "player_color": 0,
+  "use_glb_model": false,
+  "selected_player_model": "player3.glb",
+  "saved_servers": [
+    "127.0.0.1:27960"
+  ]
+}

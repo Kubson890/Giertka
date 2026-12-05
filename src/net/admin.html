@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Giertka Arena — Panel Serwera</title>
+<style>
+  :root {
+    --bg: #0e1015;
+    --panel: #171a22;
+    --border: #2e3444;
+    --accent: #f2a93b;
+    --accent2: #4cc9f0;
+    --danger: #e64848;
+    --ok: #46d37e;
+    --text: #e6e9ef;
+    --muted: #8c95a6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.45;
+  }
+  header {
+    background: #12141b; border-bottom: 2px solid var(--accent);
+    padding: 16px 24px; display: flex; flex-wrap: wrap;
+    justify-content: space-between; align-items: center; gap: 12px;
+  }
+  h1 { margin: 0; font-size: 22px; color: var(--accent); letter-spacing: 1px; }
+  .sub { font-size: 13px; color: var(--muted); }
+  main {
+    max-width: 1220px; margin: 22px auto; padding: 0 18px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 18px;
+  }
+  .card h2 {
+    margin: 0 0 14px 0; font-size: 16px; color: var(--accent2);
+    border-bottom: 1px solid var(--border); padding-bottom: 8px;
+  }
+  .stats {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px;
+  }
+  .stat { background: #101218; border: 1px solid #232836; border-radius: 6px; padding: 10px; }
+  .stat label { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .stat b { font-size: 15px; color: var(--text); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  label.lbl { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+  input[type="text"], input[type="number"], input[type="password"], select {
+    width: 100%; background: #101218; color: var(--text);
+    border: 1px solid var(--border); border-radius: 5px; padding: 7px 10px; font-size: 14px;
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button {
+    background: #283044; color: var(--text); border: 1px solid #3c4762;
+    border-radius: 5px; padding: 7px 12px; cursor: pointer; font-weight: 600; font-size: 13px;
+  }
+  button:hover { background: #343f59; }
+  button.primary { background: var(--accent); color: #16120c; border-color: var(--accent); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.danger { background: #4a1e22; border-color: var(--danger); color: #ffb3b3; }
+  button.ok { background: #1c442d; border-color: var(--ok); color: #b7f5ce; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid #242936; }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 99px;
+    font-size: 11px; font-weight: 600; background: #263148; color: var(--accent2);
+  }
+  .badge.active { background: #3b2d12; color: var(--accent); border: 1px solid var(--accent); }
+  .dropzone {
+    border: 2px dashed #3d4864; border-radius: 7px; padding: 16px;
+    text-align: center; background: #11141b; cursor: pointer; margin-bottom: 12px;
+  }
+  .dropzone.drag { border-color: var(--accent); background: #1b1812; }
+  .log {
+    background: #0b0d11; border: 1px solid #222734; border-radius: 6px;
+    padding: 10px; max-height: 220px; overflow-y: auto;
+    font-family: ui-monospace, monospace; font-size: 12px; color: #b7c2d4;
+  }
+  .toast {
+    position: fixed; right: 18px; bottom: 18px; background: #1f293d;
+    border: 1px solid var(--accent2); padding: 10px 16px; border-radius: 6px;
+    display: none; font-size: 13px; z-index: 99;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>GIERTKA ARENA — PANEL SERWERA</h1>
+    <div class="sub" id="hdrSub">Ładowanie statusu serwera...</div>
+  </div>
+  <div class="row" style="margin:0">
+    <input type="password" id="adminPass" placeholder="Hasło admina (jeśli ustawione)" style="width:210px">
+    <button onclick="apiAction('/api/match/restart')">↺ Restartuj Mecz</button>
+    <button class="primary" onclick="apiAction('/api/match/next_map')">► Następna Mapa</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Status Meczu &amp; Gracze</h2>
+    <div class="stats">
+      <div class="stat"><label>Aktywna mapa</label><b id="stMap">-</b></div>
+      <div class="stat"><label>Tryb / Runda</label><b id="stMode">-</b></div>
+      <div class="stat"><label>Gracze</label><b id="stPlayers">0 / 0</b></div>
+      <div class="stat"><label>Pozostały czas</label><b id="stTime">-</b></div>
+    </div>
+    <table>
+      <thead><tr><th>Nick</th><th>Fragi</th><th>Zgony</th><th>Akcja</th></tr></thead>
+      <tbody id="playersBody"><tr><td colspan="4" style="color:var(--muted)">Brak graczy na arenie</td></tr></tbody>
+    </table>
+    <h2 style="margin-top:18px">Dziennik Zdarzeń</h2>
+    <div class="log" id="logBox"></div>
+  </section>
+
+  <section class="card">
+    <h2>Mapy i Wgrywanie (.json)</h2>
+    <div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+      Przeciągnij plik mapy <b>.json</b> tutaj lub kliknij, aby wgrać na serwer
+      <input type="file" id="fileInput" accept=".json" style="display:none" onchange="uploadFiles(this.files)">
+    </div>
+    <table>
+      <thead><tr><th>Plik / Nazwa</th><th>Obiekty</th><th>Status</th><th>Akcje</th></tr></thead>
+      <tbody id="mapsBody"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Konfiguracja Serwera</h2>
+    <label class="lbl">Nazwa serwera (Server Browser)</label>
+    <input type="text" id="cfgName">
+    <label class="lbl">Wiadomość powitalna (MOTD)</label>
+    <input type="text" id="cfgMotd">
+    <div class="grid2">
+      <div>
+        <label class="lbl">Tryb gry</label>
+        <select id="cfgMode">
+          <option value="Deathmatch">Deathmatch (DM)</option>
+          <option value="Instagib">Instagib Rail</option>
+        </select>
+      </div>
+      <div>
+        <label class="lbl">Limit graczy (2-32)</label>
+        <input type="number" id="cfgMaxPlayers" min="2" max="32">
+      </div>
+      <div>
+        <label class="lbl">Limit fragów (0 = brak)</label>
+        <input type="number" id="cfgFragLimit" min="0" max="200">
+      </div>
+      <div>
+        <label class="lbl">Czas rundy (sekundy)</label>
+        <input type="number" id="cfgTimeLimit" min="30" max="3600">
+      </div>
+      <div>
+        <label class="lbl">Czas odrodzenia (s)</label>
+        <input type="number" id="cfgRespawn" step="0.1" min="0.5" max="10">
+      </div>
+      <div>
+        <label class="lbl">Respawn pickupów (s)</label>
+        <input type="number" id="cfgPickupRespawn" min="3" max="120">
+      </div>
+      <div>
+        <label class="lbl">Skala grawitacji (1.0 = normalna)</label>
+        <input type="number" id="cfgGravity" step="0.05" min="0.25" max="2.5">
+      </div>
+      <div>
+        <label class="lbl">Hasło panelu admina (opcjonalne)</label>
+        <input type="text" id="cfgAdminPass" placeholder="puste = brak hasła">
+      </div>
+    </div>
+    <div class="grid2">
+      <div>
+        <label class="lbl">Rotacja map co ile rund (np. 5)</label>
+        <input type="number" id="cfgRoundsPerMap" min="1" max="50">
+      </div>
+      <div>
+        <label class="lbl">Rotacja map (oddzielone przecinkami)</label>
+        <input type="text" id="cfgRotation">
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="checkbox" id="cfgAllowCustomModels" style="width:auto">
+      <label for="cfgAllowCustomModels" style="font-size:13px; cursor:pointer">
+        Akceptuj customowe modele graczy (.glb &le; 10 MB z auto-pobieraniem)
+      </label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" onclick="saveConfig()">Zapisz i zastosuj konfigurację</button>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let configLoaded = false;
+
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  const pass = document.getElementById('adminPass').value;
+  if (pass) h['X-Admin-Pass'] = pass;
+  return h;
+}
+
+function toast(msg, err=false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = err ? '#e64848' : '#4cc9f0';
+  el.style.display = 'block';
+  setTimeout(() => el.style.display = 'none', 3200);
+}
+
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const data = await r.json();
+    document.getElementById('hdrSub').textContent =
+      `${data.config.server_name} | Port UDP: ${data.udp_port} | Stan: ${data.match_state}`;
+    document.getElementById('stMap').textContent = `${data.map_name} (${data.config.active_map})`;
+    document.getElementById('stMode').textContent = `${data.config.mode} | Runda ${data.current_round}/${data.config.rounds_per_map}`;
+    document.getElementById('stPlayers').textContent = `${data.players.length} / ${data.config.max_players}`;
+    const s = Math.max(0, Math.floor(data.time_remaining));
+    document.getElementById('stTime').textContent = `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+
+    const pb = document.getElementById('playersBody');
+    if (data.players.length === 0) {
+      pb.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">Brak graczy na arenie</td></tr>';
+    } else {
+      pb.innerHTML = data.players.map(p => `
+        <tr>
+          <td><b>${esc(p.name)}</b></td>
+          <td>${p.frags}</td>
+          <td>${p.deaths}</td>
+          <td><button class="danger" onclick="kickPlayer(${p.id})">Wyrzuć</button></td>
+        </tr>`).join('');
+    }
+
+    const mb = document.getElementById('mapsBody');
+    mb.innerHTML = data.maps.map(m => `
+      <tr>
+        <td><b>${esc(m.filename)}</b><br><span class="sub">${esc(m.level_name)}</span></td>
+        <td>${m.blocks} bloków<br><span class="sub">${(m.size_bytes/1024).toFixed(1)} KB</span></td>
+        <td>${m.active ? '<span class="badge active">AKTYWNA</span>' : (m.in_rotation ? '<span class="badge">Rotacja</span>' : '<span class="sub">-</span>')}</td>
+        <td>
+          ${m.active ? '' : `<button class="ok" onclick="activateMap('${esc(m.filename)}')">Uruchom</button> `}
+          ${m.active ? '' : `<button class="danger" onclick="deleteMap('${esc(m.filename)}')">Usuń</button>`}
+        </td>
+      </tr>`).join('');
+
+    document.getElementById('logBox').innerHTML = data.event_log.map(l => `<div>${esc(l)}</div>`).join('');
+
+    if (!configLoaded) {
+      configLoaded = true;
+      document.getElementById('cfgName').value = data.config.server_name;
+      document.getElementById('cfgMotd').value = data.config.motd;
+      document.getElementById('cfgMode').value = data.config.mode;
+      document.getElementById('cfgMaxPlayers').value = data.config.max_players;
+      document.getElementById('cfgFragLimit').value = data.config.frag_limit;
+      document.getElementById('cfgTimeLimit').value = data.config.time_limit_secs;
+      document.getElementById('cfgRespawn').value = data.config.respawn_delay;
+      document.getElementById('cfgPickupRespawn').value = data.config.pickup_respawn_secs;
+      document.getElementById('cfgGravity').value = data.config.gravity_scale;
+      document.getElementById('cfgAdminPass').value = data.config.admin_password;
+      document.getElementById('cfgRotation').value = data.config.map_rotation.join(', ');
+      document.getElementById('cfgRoundsPerMap').value = data.config.rounds_per_map ?? 1;
+      document.getElementById('cfgAllowCustomModels').checked = !!data.config.allow_custom_models;
+    }
+  } catch (e) {
+    document.getElementById('hdrSub').textContent = 'Brak połączenia z API serwera';
+  }
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function apiAction(url, body={}) {
+  const r = await fetch(url, { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+  const j = await r.json();
+  toast(j.message || (r.ok ? 'OK' : 'Błąd'), !r.ok);
+  refreshStatus();
+}
+
+function kickPlayer(id) { apiAction('/api/kick', { player_id: id }); }
+function activateMap(filename) { apiAction('/api/maps/activate', { filename }); }
+function deleteMap(filename) { apiAction('/api/maps/delete', { filename }); }
+
+async function saveConfig() {
+  const rot = document.getElementById('cfgRotation').value
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const body = {
+    server_name: document.getElementById('cfgName').value,
+    motd: document.getElementById('cfgMotd').value,
+    mode: document.getElementById('cfgMode').value,
+    max_players: Number(document.getElementById('cfgMaxPlayers').value),
+    frag_limit: Number(document.getElementById('cfgFragLimit').value),
+    time_limit_secs: Number(document.getElementById('cfgTimeLimit').value),
+    respawn_delay: Number(document.getElementById('cfgRespawn').value),
+    pickup_respawn_secs: Number(document.getElementById('cfgPickupRespawn').value),
+    gravity_scale: Number(document.getElementById('cfgGravity').value),
+    admin_password: document.getElementById('cfgAdminPass').value,
+    active_map: document.getElementById('stMap').textContent.match(/\(([^)]+)\)$/)?.[1] || 'arena.json',
+    map_rotation: rot,
+    rounds_per_map: Number(document.getElementById('cfgRoundsPerMap').value) || 1,
+    allow_custom_models: document.getElementById('cfgAllowCustomModels').checked
+  };
+  await apiAction('/api/config', body);
+  configLoaded = false;
+}
+
+async function uploadFiles(files) {
+  for (const f of files) {
+    const text = await f.text();
+    const pass = document.getElementById('adminPass').value;
+    const h = { 'Content-Type': 'application/json' };
+    if (pass) h['X-Admin-Pass'] = pass;
+    const r = await fetch(`/api/maps/upload?name=${encodeURIComponent(f.name)}`, {
+      method: 'POST', headers: h, body: text
+    });
+    const j = await r.json();
+    toast(j.message || (r.ok ? `Wgrano ${f.name}` : 'Błąd wgrywania'), !r.ok);
+  }
+  refreshStatus();
+}
+
+const dz = document.getElementById('dropzone');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('drag');
+  if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+});
+
+refreshStatus();
+setInterval(refreshStatus, 2000);
+</script>
+</body>
+</html>

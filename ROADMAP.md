@@ -1,0 +1,34 @@
+# Giertka — Podsumowanie zrealizowanego planu (v1.9)
+
+## Zrealizowane w pełni
+- **Multiplayer w stylu OpenArena (`giertka-server` + `ServerBrowser`):**
+  - Autorytatywny serwer arenowy UDP (`27960/udp`, 60 Hz) obsługujący tryby **Deathmatch (DM)** oraz **Instagib Rail**, limit fragów, czas rundy, automatyczną rotację map, respawnowanie graczy i pickupów, rocket jumping oraz zdalne modele gladiatorów 3D z wybranym kolorem pancerza
+  - Przeglądarka serwerów (**Lista serwerów**) w menu głównym z nickiem, wyborem koloru pancerza, pingowaniem na żywo oraz automatycznym pobieraniem map `.json` bezpośrednio z serwera po UDP
+  - Całkowita blokada dostępu do edytora poziomów (`F5` i menu pauzy) podczas gry w trybie Multiplayer
+  - Wbudowany **Panel WWW Administratora (`27961/tcp`)**: wgrywanie nowych map `.json` (drag & drop + walidacja), zmiana/rotacja map na żywo, edycja pełnej konfiguracji serwera (`config.json`), podgląd graczy/fragi, wyrzucanie graczy i dziennik zdarzeń
+  - Gotowa konfiguracja **Docker** ([Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), [SERVER.md](SERVER.md)) bez zależności GUI/GPU/Audio (`--no-default-features --bin giertka-server`)
+- **Silnik i renderer retro 3D (`winit` + `wgpu` + `egui` + `glam`):**
+  - Bufor offscreen o niskiej rozdzielczości (`240p` / `360p` / `480p` / `Native`) z filtrowaniem `Nearest`, mgłą odległościową, do 16 dynamicznych świateł punktowych (w tym błyski wystrzału, lecących rakiet, wybuchów, **latarki gracza `[L]`** oraz **subtelne poświaty wokół pickupów, kluczy i powerupów**) i 5-bitowym ditheringiem Bayer 4×4
+  - Dynamiczny cykl **Dzień / Noc (`time_hour` 0–24h):** płynna zmiana nieba (gwiazdy w nocy, tarcza słońca/księżyca), kierunku światła słonecznego, światła otoczenia i koloru mgły
+  - **Animowane efekty wodne, bagienne i lawowe w shaderze:** płynące UV dla wody, bagna i lawy + spływ pionowy na wodospadach/ścianach, półprzezroczysty filtr przy nurkowaniu oraz **wyskakujące z lawy ogniste kulki (fireballe)** w stylu Minecrafta
+  - Osobny pass viewmodelu FPP z wysokodetailowymi wieloczęściowymi modelami 4 broni i animacją przeładowania
+- **Poziomy i tekstury:**
+  - Format mapy JSON z blokami (w tym pełny obrót 3-osiowy **`rotation_deg` X/Y/Z**, **skala powtarzalności tekstury `tex_scale` U/V** oraz obiekty grupowe `parts` z własną kolizją części), rampami 4-kierunkowymi (`RampPosX/NegX/PosZ/NegZ`), trójkątami, wielokątami (5/6/8-kąt), walcami/kołami oraz pierścieniami z otworem w środku (`Ring`) — w pełni kolizyjne i z *world-space UV*
+  - **72 wbudowane tekstury proceduralne 64×64** (w tym animowana **woda**, **bagno** i **lawa**) + kosmiczny wir portalu (`Slipgate`) i automatyczne ładowanie własnych `.png` z `assets/textures/`
+  - Wielo-mapowość (`arena.json`, `citadel.json`, własne mapy) z **oddzielnym ekranem wyboru mapy po kliknięciu `GRAJ SOLO`**, obszarami przejścia poziomu (**Portale wyjścia / Slipgate**, opcjonalnie blokowane kluczem) oraz **ekranem podsumowania poziomu (`S / A / B / C`)** z licznikiem **sekretów**
+  - **Sekretne ściany w stylu Wolfenstein 3D (`SecretWall`):** bezszwowe ściany odsuwające się po naciśnięciu `[E]` przed nimi, odsłaniające ukryte skrytki z powerupami i zliczane jako odkryte sekrety na mapach `arena` i `citadel`
+- **Ustawienia gry (`assets/settings.json`):**
+  - Trwałe ustawienia dostępne z menu głównego i menu pauzy: **czułość myszy**, **pole widzenia (FOV 65°–105°)**, **głośność główna i wyciszenie audio**, **dithering retro 5-bit**, **nick/kolor gracza**, zapisane adresy serwerów oraz **poziom trudności** (`Łatwy`, `Normalny`, `Koszmar` skalujący HP, obrażenia i szybkostrzelność wrogów)
+- **Ruch gracza i walka:**
+  - Fizyka Quake 1 (`pmove`: ślizganie po ścianach, *step-up* po schodach, płynne wbieganie po rampach, *coyote time* + *jump buffer*, *strafe jumping*), **pływanie 3D w wodzie (`Space` w górę / `Ctrl`/`C` nurkowanie)**, kucanie, ślizg, **Taktyczny Dash (`Shift`/`Q`)** i **Latarka `[L]`**
+  - Cztery szczegółowe bronie FPP z **systemem przeładowania `[R]`** (dyskretny półprzeźroczysty pasek na dole ekranu + dźwięki przeładowania/pustego zamka): **Shotgun (6/30)**, **Nailgun (30/120)**, **Rocket Launcher (4/16)** oraz **Railgun `[4]` (5/10)** wystrzeliwujący **przebijającą wrogów smugę laserową**
+  - **Powerupy czasowe i Karty dostępu:** **Quad Damage (4× Obrażenia)** z fioletową obwódką ekranu, **Haste (Przyspieszenie ruchu/ognia)** z cyjanową aurą, oraz **Czerwone/Niebieskie/Złote Karty Dostępu** otwierające zamknięte drzwi i portale
+  - **Zniszczalne skrzynki (drop łupu) i wybuchowe beczki** (eksplozja obszarowa + reakcja łańcuchowa) oraz **ruchome platformy w pętli (`LoopPlatform`)** ze stabilnym UV i **wirujące pułapki ostrzowe (`SpinningTrap`)**
+  - **Hitmarker `×` wokół celownika** (zwykłe + krytyczne trafienie) oraz wyraźna czerwona winieta krawędzi przy obrażeniach
+  - 7 typów przeciwników AI z pełną kolizją ścian/ramp/skrzynek: **Grunt (55)**, **Fiend (95)**, **Ogre (220)**, **Kolos (360)**, **Komandos (520)**, **Cyborg (780)** oraz **Tytan (1150)**
+  - Przemysłowa **konsola przycisku (`TriggerButton`)** ze świecącą kostką aktywatora na przednim boku (`yaw`), ozdobne portale 3D oraz ekran śmierci
+- **Wbudowany edytor 3D + Hammer 2D/4-Widoki:**
+  - Widoki **`3D`**, **`2D Z góry (X/Z)`**, **`2D Z boku (X/Y i Z/Y)`**, **`3D + 2D`** oraz **`Hammer 4x`** (`V`), **powiększone strefy chwytania rogów i krawędzi w 2D**, obracanie 3-osiowe suwakami + **edycja skali kafelków tekstury U/V**, skróty **`[1]`–`[0]`**, **`[-]`**, **`[B]`**
+  - **Generator schodów i okrągłych sal / łuków** jednym kliknięciem przed kamerą
+  - Stawianie/edycja skrzynek i beczek, kluczy, powerupów, platform w pętli, wirujących pułapek, **sekretnych ścian (`SecretWall`)**, bloków wody/bagna oraz zamykanych drzwi/portali
+  - Rysowanie ścian jednym przeciągnięciem **LPM**, **`Ctrl+M` / `Ctrl+Shift+M`** (scalanie) + **`Ctrl+U` / `❖`** (rozdzielanie), **Eksplorator + Właściwości** i `Undo / Redo`

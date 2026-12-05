@@ -1,0 +1,1449 @@
+{
+  "name": "Crimson Citadel",
+  "player_spawn": [
+    0.0,
+    0.5,
+    13.0
+  ],
+  "player_yaw": 0.0,
+  "time_hour": 20.0,
+  "blocks": [
+    {
+      "id": 1,
+      "name": "",
+      "min": [
+        -18.0,
+        -1.0,
+        -18.0
+      ],
+      "max": [
+        18.0,
+        0.0,
+        18.0
+      ],
+      "tex_sides": 1,
+      "tex_top": 6,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 2,
+      "name": "",
+      "min": [
+        -18.0,
+        0.0,
+        -18.0
+      ],
+      "max": [
+        -17.0,
+        10.0,
+        18.0
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 3,
+      "name": "",
+      "min": [
+        17.0,
+        0.0,
+        -18.0
+      ],
+      "max": [
+        18.0,
+        10.0,
+        -3.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 4,
+      "name": "",
+      "min": [
+        17.0,
+        3.2,
+        -3.5
+      ],
+      "max": [
+        18.0,
+        10.0,
+        0.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 5,
+      "name": "",
+      "min": [
+        17.0,
+        0.0,
+        0.5
+      ],
+      "max": [
+        18.0,
+        10.0,
+        18.0
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 6,
+      "name": "",
+      "min": [
+        17.0,
+        -1.0,
+        -4.5
+      ],
+      "max": [
+        22.0,
+        0.0,
+        1.5
+      ],
+      "tex_sides": 1,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 7,
+      "name": "",
+      "min": [
+        17.0,
+        3.2,
+        -4.5
+      ],
+      "max": [
+        22.0,
+        4.0,
+        1.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 8,
+      "name": "",
+      "min": [
+        21.0,
+        0.0,
+        -4.5
+      ],
+      "max": [
+        22.0,
+        3.5,
+        1.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 9,
+      "name": "",
+      "min": [
+        18.0,
+        0.0,
+        -4.5
+      ],
+      "max": [
+        21.0,
+        3.5,
+        -3.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 10,
+      "name": "",
+      "min": [
+        18.0,
+        0.0,
+        0.5
+      ],
+      "max": [
+        21.0,
+        3.5,
+        1.5
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 12,
+      "name": "",
+      "min": [
+        -17.0,
+        0.0,
+        -18.0
+      ],
+      "max": [
+        17.0,
+        10.0,
+        -17.0
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 13,
+      "name": "",
+      "min": [
+        -17.0,
+        0.0,
+        17.0
+      ],
+      "max": [
+        17.0,
+        10.0,
+        18.0
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 14,
+      "name": "",
+      "min": [
+        -16.0,
+        0.0,
+        1.5
+      ],
+      "max": [
+        -10.5,
+        1.35,
+        2.0
+      ],
+      "tex_sides": 6,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 15,
+      "name": "",
+      "min": [
+        -16.0,
+        0.0,
+        6.5
+      ],
+      "max": [
+        -10.5,
+        1.35,
+        7.0
+      ],
+      "tex_sides": 6,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 16,
+      "name": "",
+      "min": [
+        -16.0,
+        0.0,
+        2.0
+      ],
+      "max": [
+        -15.5,
+        1.35,
+        6.5
+      ],
+      "tex_sides": 6,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 17,
+      "name": "",
+      "min": [
+        -11.0,
+        0.0,
+        2.0
+      ],
+      "max": [
+        -10.5,
+        1.35,
+        6.5
+      ],
+      "tex_sides": 6,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 18,
+      "name": "",
+      "min": [
+        -10.5,
+        0.0,
+        3.0
+      ],
+      "max": [
+        -9.6,
+        0.65,
+        5.5
+      ],
+      "tex_sides": 6,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 19,
+      "name": "",
+      "min": [
+        -15.5,
+        0.0,
+        2.0
+      ],
+      "max": [
+        -11.0,
+        1.28,
+        6.5
+      ],
+      "tex_sides": 71,
+      "tex_top": 71,
+      "tex_bottom": 71,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 20,
+      "name": "",
+      "min": [
+        10.5,
+        0.0,
+        1.5
+      ],
+      "max": [
+        16.0,
+        1.35,
+        2.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 21,
+      "name": "",
+      "min": [
+        10.5,
+        0.0,
+        6.5
+      ],
+      "max": [
+        16.0,
+        1.35,
+        7.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 22,
+      "name": "",
+      "min": [
+        15.5,
+        0.0,
+        2.0
+      ],
+      "max": [
+        16.0,
+        1.35,
+        6.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 23,
+      "name": "",
+      "min": [
+        10.5,
+        0.0,
+        2.0
+      ],
+      "max": [
+        11.0,
+        1.35,
+        6.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 24,
+      "name": "",
+      "min": [
+        9.6,
+        0.0,
+        3.0
+      ],
+      "max": [
+        10.5,
+        0.65,
+        5.5
+      ],
+      "tex_sides": 3,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 25,
+      "name": "",
+      "min": [
+        11.0,
+        0.0,
+        2.0
+      ],
+      "max": [
+        15.5,
+        1.28,
+        6.5
+      ],
+      "tex_sides": 11,
+      "tex_top": 11,
+      "tex_bottom": 11,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 26,
+      "name": "",
+      "min": [
+        -11.0,
+        -0.1,
+        -6.0
+      ],
+      "max": [
+        -6.0,
+        0.15,
+        6.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 5,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 27,
+      "name": "",
+      "min": [
+        6.0,
+        -0.1,
+        -6.0
+      ],
+      "max": [
+        11.0,
+        0.15,
+        6.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 5,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 28,
+      "name": "",
+      "min": [
+        -5.0,
+        0.0,
+        -14.0
+      ],
+      "max": [
+        5.0,
+        3.5,
+        -5.0
+      ],
+      "tex_sides": 7,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 29,
+      "name": "",
+      "min": [
+        -3.0,
+        0.0,
+        -5.0
+      ],
+      "max": [
+        3.0,
+        0.35,
+        7.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 30,
+      "name": "",
+      "min": [
+        -15.5,
+        0.0,
+        -14.0
+      ],
+      "max": [
+        -11.5,
+        3.5,
+        -4.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "RampNegZ",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 31,
+      "name": "",
+      "min": [
+        11.5,
+        0.0,
+        -14.0
+      ],
+      "max": [
+        15.5,
+        3.5,
+        -4.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "RampNegZ",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 32,
+      "name": "",
+      "min": [
+        -16.0,
+        3.0,
+        -16.0
+      ],
+      "max": [
+        -5.0,
+        3.5,
+        -14.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 33,
+      "name": "",
+      "min": [
+        5.0,
+        3.0,
+        -16.0
+      ],
+      "max": [
+        16.0,
+        3.5,
+        -14.0
+      ],
+      "tex_sides": 3,
+      "tex_top": 2,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 36,
+      "name": "",
+      "min": [
+        11.5,
+        0.0,
+        8.5
+      ],
+      "max": [
+        17.0,
+        3.6,
+        9.2
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    },
+    {
+      "id": 37,
+      "name": "",
+      "min": [
+        11.5,
+        0.0,
+        14.5
+      ],
+      "max": [
+        17.0,
+        3.6,
+        15.2
+      ],
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "tex_per_face": null,
+      "tex_scale": [
+        1.0,
+        1.0
+      ],
+      "shape": "Box",
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "parts": []
+    }
+  ],
+  "lights": [
+    {
+      "position": [
+        -8.5,
+        2.5,
+        0.0
+      ],
+      "color": [
+        1.0,
+        0.38,
+        0.12
+      ],
+      "intensity": 2.4,
+      "radius": 15.0
+    },
+    {
+      "position": [
+        8.5,
+        2.5,
+        0.0
+      ],
+      "color": [
+        1.0,
+        0.38,
+        0.12
+      ],
+      "intensity": 2.4,
+      "radius": 15.0
+    },
+    {
+      "position": [
+        0.0,
+        7.0,
+        -9.0
+      ],
+      "color": [
+        0.65,
+        0.8,
+        1.0
+      ],
+      "intensity": 1.8,
+      "radius": 20.0
+    },
+    {
+      "position": [
+        0.0,
+        5.5,
+        11.0
+      ],
+      "color": [
+        0.9,
+        0.85,
+        0.75
+      ],
+      "intensity": 1.5,
+      "radius": 16.0
+    }
+  ],
+  "movers": [
+    {
+      "id": 11,
+      "tag": "citadel_secret",
+      "kind": "SecretWall",
+      "min": [
+        17.0,
+        0.0,
+        -3.5
+      ],
+      "max": [
+        18.0,
+        3.2,
+        0.5
+      ],
+      "open_offset": [
+        2.8,
+        0.0,
+        -3.6
+      ],
+      "speed": 2.8,
+      "wait_time": 9999.0,
+      "auto_open": false,
+      "tex_sides": 7,
+      "tex_top": 1,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 34,
+      "tag": "citadel_lift",
+      "kind": "Lift",
+      "min": [
+        -2.0,
+        0.0,
+        -5.0
+      ],
+      "max": [
+        2.0,
+        0.5,
+        -2.0
+      ],
+      "open_offset": [
+        0.0,
+        3.05,
+        0.0
+      ],
+      "speed": 3.2,
+      "wait_time": 3.0,
+      "auto_open": false,
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 35,
+      "tag": "citadel_blades",
+      "kind": "SpinningTrap",
+      "min": [
+        -1.8,
+        0.35,
+        -0.4
+      ],
+      "max": [
+        1.8,
+        1.35,
+        3.2
+      ],
+      "open_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "speed": 2.5,
+      "wait_time": 0.0,
+      "auto_open": false,
+      "tex_sides": 2,
+      "tex_top": 4,
+      "tex_bottom": 1,
+      "required_key": null
+    },
+    {
+      "id": 38,
+      "tag": "red_vault",
+      "kind": "Door",
+      "min": [
+        11.5,
+        0.0,
+        9.2
+      ],
+      "max": [
+        12.1,
+        3.2,
+        14.5
+      ],
+      "open_offset": [
+        0.0,
+        3.1,
+        0.0
+      ],
+      "speed": 4.0,
+      "wait_time": 4.0,
+      "auto_open": true,
+      "tex_sides": 45,
+      "tex_top": 3,
+      "tex_bottom": 1,
+      "required_key": "Red"
+    }
+  ],
+  "triggers": [
+    {
+      "id": 39,
+      "position": [
+        2.6,
+        1.2,
+        -3.5
+      ],
+      "target_tag": "citadel_lift",
+      "kind": "UseButton",
+      "one_shot": false,
+      "yaw": 0.0
+    }
+  ],
+  "enemies": [
+    {
+      "id": 40,
+      "position": [
+        0.0,
+        3.55,
+        -9.0
+      ],
+      "yaw": 0.0,
+      "kind": "Ogre"
+    },
+    {
+      "id": 41,
+      "position": [
+        -13.5,
+        3.55,
+        -15.0
+      ],
+      "yaw": 0.0,
+      "kind": "Enforcer"
+    },
+    {
+      "id": 42,
+      "position": [
+        13.5,
+        3.55,
+        -15.0
+      ],
+      "yaw": 0.0,
+      "kind": "Grunt"
+    },
+    {
+      "id": 43,
+      "position": [
+        0.0,
+        0.4,
+        2.0
+      ],
+      "yaw": 0.0,
+      "kind": "Fiend"
+    },
+    {
+      "id": 44,
+      "position": [
+        0.0,
+        3.55,
+        -14.0
+      ],
+      "yaw": 0.0,
+      "kind": "Cyborg"
+    },
+    {
+      "id": 45,
+      "position": [
+        13.25,
+        0.0,
+        4.25
+      ],
+      "yaw": 0.0,
+      "kind": "Titan"
+    }
+  ],
+  "pickups": [
+    {
+      "id": 46,
+      "position": [
+        0.0,
+        0.7,
+        9.0
+      ],
+      "kind": "Ammo"
+    },
+    {
+      "id": 47,
+      "position": [
+        -13.5,
+        3.9,
+        -15.0
+      ],
+      "kind": "Armor"
+    },
+    {
+      "id": 48,
+      "position": [
+        13.5,
+        3.9,
+        -15.0
+      ],
+      "kind": "Health"
+    },
+    {
+      "id": 49,
+      "position": [
+        0.0,
+        3.9,
+        -12.0
+      ],
+      "kind": "Ammo"
+    },
+    {
+      "id": 50,
+      "position": [
+        -3.5,
+        0.45,
+        4.0
+      ],
+      "kind": "WeaponNailgun"
+    },
+    {
+      "id": 51,
+      "position": [
+        3.5,
+        0.45,
+        4.0
+      ],
+      "kind": "WeaponRocketLauncher"
+    },
+    {
+      "id": 52,
+      "position": [
+        0.0,
+        3.9,
+        -7.0
+      ],
+      "kind": "WeaponRailgun"
+    },
+    {
+      "id": 53,
+      "position": [
+        -13.5,
+        0.55,
+        11.5
+      ],
+      "kind": "KeyRed"
+    },
+    {
+      "id": 54,
+      "position": [
+        14.5,
+        0.55,
+        11.8
+      ],
+      "kind": "QuadDamage"
+    },
+    {
+      "id": 55,
+      "position": [
+        19.5,
+        0.55,
+        -1.5
+      ],
+      "kind": "Armor"
+    },
+    {
+      "id": 56,
+      "position": [
+        19.5,
+        0.55,
+        -2.5
+      ],
+      "kind": "Ammo"
+    }
+  ],
+  "exits": [
+    {
+      "id": 61,
+      "name": "",
+      "min": [
+        -1.2,
+        3.5,
+        -16.6
+      ],
+      "max": [
+        1.2,
+        6.1,
+        -15.9
+      ],
+      "next_map": "arena.json",
+      "tex_frame": 9,
+      "tex_base": 19,
+      "tex_trim": 23,
+      "tex_core": 12,
+      "tex_accent": 41,
+      "frame_detached": false,
+      "required_key": null
+    }
+  ],
+  "jump_pads": [
+    {
+      "id": 62,
+      "name": "",
+      "position": [
+        0.0,
+        0.02,
+        -2.5
+      ],
+      "velocity": [
+        0.0,
+        14.5,
+        -5.5
+      ],
+      "radius": 1.2,
+      "tex_sides": 3,
+      "tex_top": 4,
+      "tex_core": 5,
+      "base_detached": false
+    }
+  ],
+  "teleporters": [
+    {
+      "id": 63,
+      "name": "",
+      "source": [
+        -11.5,
+        0.02,
+        8.5
+      ],
+      "target": [
+        -13.5,
+        3.6,
+        -11.5
+      ],
+      "target_yaw": 0.0,
+      "radius": 1.05,
+      "tex_pillars": 9,
+      "tex_base": 1,
+      "tex_core": 12,
+      "frame_detached": false
+    }
+  ],
+  "destructibles": [
+    {
+      "id": 57,
+      "position": [
+        1.8,
+        3.5,
+        -8.5
+      ],
+      "kind": "Barrel"
+    },
+    {
+      "id": 58,
+      "position": [
+        -13.2,
+        3.5,
+        -13.5
+      ],
+      "kind": "Barrel"
+    },
+    {
+      "id": 59,
+      "position": [
+        13.2,
+        3.5,
+        -13.5
+      ],
+      "kind": "Crate"
+    },
+    {
+      "id": 60,
+      "position": [
+        -3.5,
+        0.0,
+        10.5
+      ],
+      "kind": "Crate"
+    }
+  ],
+  "next_id": 64
+}

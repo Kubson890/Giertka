@@ -1,0 +1,7 @@
+target/
+server_data/
+.git/
+assets/settings.json
+AppDir/
+*.AppImage
+tools/
