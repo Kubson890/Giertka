@@ -560,6 +560,12 @@ impl EngineApp {
                 if ev.landed {
                     self.audio.play_land(ev.impact_speed);
                 }
+                if ev.started_slide {
+                    self.audio.play_slide();
+                }
+                if ev.entered_water {
+                    self.audio.play_splash();
+                }
                 if ev.player_hurt {
                     self.audio.play_hurt();
                 }
@@ -568,6 +574,15 @@ impl EngineApp {
                 }
                 if ev.kill_scored {
                     self.audio.play_hit();
+                }
+                let step_count = (mp.world.player.bob_phase / std::f32::consts::PI).floor() as i32;
+                if step_count < self.last_step_count {
+                    self.last_step_count = step_count;
+                } else if step_count > self.last_step_count {
+                    self.last_step_count = step_count;
+                    if mp.alive {
+                        self.audio.play_step();
+                    }
                 }
                 if mp.level_mesh_dirty {
                     mp.level_mesh_dirty = false;

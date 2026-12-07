@@ -157,6 +157,8 @@ pub struct MpAudioEvents {
     pub jumped: bool,
     pub landed: bool,
     pub impact_speed: f32,
+    pub started_slide: bool,
+    pub entered_water: bool,
     pub player_hurt: bool,
     pub picked_up: bool,
     pub kill_scored: bool,
@@ -558,6 +560,12 @@ impl MpClient {
             if step_ev.landed && !prev_grounded {
                 audio_ev.landed = true;
                 audio_ev.impact_speed = step_ev.impact_speed;
+            }
+            if step_ev.started_slide {
+                audio_ev.started_slide = true;
+            }
+            if step_ev.entered_water {
+                audio_ev.entered_water = true;
             }
         }
 

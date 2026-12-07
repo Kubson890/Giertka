@@ -6,7 +6,8 @@ set -euo pipefail
 # Nigdy nie nadpisuje ./server_data ani .env.
 
 REPO="${GIERTKA_GITHUB_REPO:-Kubson890/Giertka}"
-BRANCH="${GIERTKA_GITHUB_BRANCH:-main}"
+BRANCH="${GIERTKA_GITHUB_BRANCH:-master}"
+TOKEN="${GIERTKA_GITHUB_TOKEN:-}"
 MODE="auto"
 RESTART=1
 
@@ -22,9 +23,11 @@ while [ "$#" -gt 0 ]; do
 Użycie: ./update_server.sh [opcje]
   --docker       Wymuś przebudowanie i restart przez Docker Compose
   --native       Wymuś kompilację natywnej binarki Cargo (--bin giertka-server)
-  --branch NAZWA Gałąź GitHub (domyślnie: main)
+  --branch NAZWA Gałąź GitHub (domyślnie: master)
   --repo W/R     Repozytorium GitHub (domyślnie: Kubson890/Giertka)
   --no-restart   Pobierz pliki bez przebudowy/restartu
+Zmienne środowiskowe:
+  GIERTKA_GITHUB_TOKEN  Opcjonalny token PAT, jeśli repo na GitHubie jest prywatne
 EOF
             exit 0
             ;;
@@ -52,9 +55,25 @@ else
     TAR_FILE="$TMP_DIR/repo.tar.gz"
 
     if command -v curl >/dev/null 2>&1; then
-        curl -fSL --retry 3 "$TAR_URL" -o "$TAR_FILE"
+        CURL_ARGS=(-fsSL --retry 3)
+        if [ -n "$TOKEN" ]; then
+            CURL_ARGS+=(-H "Authorization: Bearer ${TOKEN}")
+        fi
+        if ! curl "${CURL_ARGS[@]}" "$TAR_URL" -o "$TAR_FILE"; then
+            echo "BŁĄD: Nie udało się pobrać $TAR_URL" >&2
+            echo "Sprawdź nazwę gałęzi (--branch master/main) albo ustaw GIERTKA_GITHUB_TOKEN jeśli repo jest prywatne." >&2
+            exit 1
+        fi
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$TAR_FILE" "$TAR_URL"
+        WGET_ARGS=(-q -O "$TAR_FILE")
+        if [ -n "$TOKEN" ]; then
+            WGET_ARGS+=(--header="Authorization: Bearer ${TOKEN}")
+        fi
+        if ! wget "${WGET_ARGS[@]}" "$TAR_URL"; then
+            echo "BŁĄD: Nie udało się pobrać $TAR_URL" >&2
+            echo "Sprawdź nazwę gałęzi (--branch master/main) albo ustaw GIERTKA_GITHUB_TOKEN jeśli repo jest prywatne." >&2
+            exit 1
+        fi
     else
         echo "BŁĄD: Wymagany jest 'curl', 'wget' lub 'git' do pobrania aktualizacji." >&2
         exit 1
