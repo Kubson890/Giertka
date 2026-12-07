@@ -162,6 +162,13 @@ pub struct MpAudioEvents {
     pub player_hurt: bool,
     pub picked_up: bool,
     pub kill_scored: bool,
+    pub hit_enemy: bool,
+    pub frag_scored: bool,
+    pub picked_backpack: bool,
+    pub gib_burst: bool,
+    pub fish_alerted: bool,
+    pub fish_bit: bool,
+    pub fish_killed: bool,
     pub map_changed: bool,
 }
 
@@ -255,9 +262,17 @@ pub struct MpClient {
     pub chat_history: VecDeque<ChatLine>,
     pub respawn_timer: f32,
     pub killed_by: String,
+    pub killed_by_id: Option<u32>,
+    pub local_team: u8,
+    pub my_vote: Option<u8>,
     pub alive: bool,
     pub local_frags: i32,
     pub local_deaths: i32,
+    pub backpacks: Vec<NetBackpackDrop>,
+    pub flags: Vec<NetFlagState>,
+    pub team_scores: [i32; 2],
+    pub vote_options: Vec<MapVoteOption>,
+    pub medal_banner: Option<(String, f32)>,
 
     seen_events: HashSet<u64>,
     map_download: Option<ChunkDownloadState>,
@@ -346,9 +361,17 @@ impl MpClient {
             chat_history: VecDeque::new(),
             respawn_timer: 0.0,
             killed_by: String::new(),
+            killed_by_id: None,
+            local_team: 0,
+            my_vote: None,
             alive: true,
             local_frags: 0,
             local_deaths: 0,
+            backpacks: Vec::new(),
+            flags: Vec::new(),
+            team_scores: [0, 0],
+            vote_options: Vec::new(),
+            medal_banner: None,
             seen_events: HashSet::new(),
             map_download: None,
             local_model_bundle,
@@ -380,6 +403,10 @@ impl MpClient {
             return;
         }
         self.send(&ClientMsg::Chat { text: cleaned });
+    }
+
+    pub fn send_vote_map(&self, option_idx: u8) {
+        self.send(&ClientMsg::VoteMap { option_idx });
     }
 
     fn send(&self, msg: &ClientMsg) {
@@ -491,6 +518,12 @@ impl MpClient {
         for ch in &mut self.chat_history {
             if ch.ttl > 0.0 {
                 ch.ttl = (ch.ttl - dt).max(0.0);
+            }
+        }
+        if let Some((_, ttl)) = &mut self.medal_banner {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.medal_banner = None;
             }
         }
         let mut hi = 0;
@@ -923,6 +956,9 @@ impl MpClient {
                 self.alive = l.alive;
                 self.respawn_timer = l.respawn_timer;
                 self.killed_by = l.killed_by.clone();
+                self.killed_by_id = l.killed_by_id;
+                self.local_team = l.team;
+                self.my_vote = l.my_vote;
                 self.local_frags = l.frags;
                 self.local_deaths = l.deaths;
 
@@ -964,6 +1000,7 @@ impl MpClient {
                 if l.hit_marker_timer > self.world.hit_marker_timer {
                     self.world.hit_marker_timer = l.hit_marker_timer;
                     self.world.hit_marker_crit = l.hit_marker_crit;
+                    audio_ev.hit_enemy = true;
                 }
                 if snap.mode == MatchMode::Instagib {
                     self.world.weapon = WeaponKind::Railgun;
@@ -1077,6 +1114,10 @@ impl MpClient {
                 }
                 self.remote_players = snap.players;
                 self.net_projectiles = snap.projectiles;
+                self.backpacks = snap.backpacks;
+                self.flags = snap.flags;
+                self.team_scores = snap.team_scores;
+                self.vote_options = snap.vote_options;
 
                 for ev in snap.events {
                     if !self.seen_events.insert(ev.id) {
@@ -1178,6 +1219,59 @@ impl MpClient {
                         NetEventKind::JumpPad { player_id } if player_id == self.player_id => {
                             audio_ev.jumped = true;
                         }
+                        NetEventKind::Gibs { pos, .. } => {
+                            audio_ev.gib_burst = true;
+                            let origin = Vec3::from_array(pos);
+                            for k in 0..14 {
+                                let a = k as f32 * 0.448;
+                                let elev = if k % 3 == 0 { 6.2 } else { 4.2 };
+                                let speed = 2.6 + (k % 4) as f32 * 1.1;
+                                let tex = if k % 4 == 0 {
+                                    TextureKind::Sandstone as u32
+                                } else {
+                                    TextureKind::CrimsonPortal as u32
+                                };
+                                self.world.particles.push(crate::game::Particle {
+                                    position: origin + Vec3::new(0.0, 0.25, 0.0),
+                                    velocity: Vec3::new(a.cos() * speed, elev, a.sin() * speed),
+                                    life: 0.72,
+                                    size: if k % 4 == 0 { 0.11 } else { 0.09 },
+                                    tex,
+                                });
+                            }
+                        }
+                        NetEventKind::FragScored {
+                            killer_id,
+                            medal,
+                            ..
+                        } => {
+                            if killer_id == self.player_id {
+                                audio_ev.frag_scored = true;
+                                if let Some(text) = medal {
+                                    self.medal_banner = Some((text, 3.2));
+                                }
+                            }
+                        }
+                        NetEventKind::PickedBackpack { player_id, .. } => {
+                            if player_id == self.player_id {
+                                audio_ev.picked_backpack = true;
+                                self.world.push_feed("Podniesiono plecak z amunicją!");
+                            }
+                        }
+                        NetEventKind::FishEvent { kind, .. } => match kind {
+                            0 => audio_ev.fish_alerted = true,
+                            1 => audio_ev.fish_bit = true,
+                            _ => audio_ev.fish_killed = true,
+                        },
+                        NetEventKind::FlagEvent { text, .. } => {
+                            if text.contains("ZDOBYŁ") {
+                                audio_ev.frag_scored = true;
+                                self.medal_banner = Some(("ZDOBYTA FLAGA! (+5)".to_string(), 3.2));
+                            } else {
+                                audio_ev.picked_up = true;
+                            }
+                            self.world.push_feed(text);
+                        }
                         NetEventKind::JumpPad { .. } | NetEventKind::Teleport { .. } => {}
                     }
                 }
@@ -1239,6 +1333,89 @@ impl MpClient {
             );
         }
 
+        // Render network dropped Backpacks
+        for (bi, bp) in self.backpacks.iter().enumerate() {
+            let bob = (self.world.elapsed_time() * 2.8 + bi as f32).sin() * 0.08;
+            let bpos = Vec3::new(bp.position[0], bp.position[1] + bob, bp.position[2]);
+            #[cfg(feature = "client")]
+            let drew_model = {
+                let spin = self.world.elapsed_time() * 2.1;
+                crate::level::quake_assets::push_item_model_mesh(
+                    &mut verts,
+                    &mut idx,
+                    crate::level::quake_assets::ItemModelKind::Backpack,
+                    bpos,
+                    spin + bi as f32 * 0.7,
+                )
+            };
+            #[cfg(not(feature = "client"))]
+            let drew_model = false;
+            if !drew_model {
+                push_textured_box(
+                    &mut verts,
+                    &mut idx,
+                    [bpos.x - 0.25, bpos.y, bpos.z - 0.22],
+                    [bpos.x + 0.25, bpos.y + 0.45, bpos.z + 0.22],
+                    TextureKind::WoodPlanks as u32,
+                    TextureKind::BrassTrim as u32,
+                    TextureKind::GunmetalBrushed as u32,
+                );
+            }
+        }
+
+        // Render CTF Flags (base / dropped / carried)
+        for flag in &self.flags {
+            let flag_tex = if flag.team == 1 {
+                TextureKind::CrimsonPortal as u32
+            } else {
+                TextureKind::PlasmaCore as u32
+            };
+            let pole_tex = TextureKind::BrassTrim as u32;
+            let fp = if let Some(cid) = flag.carrier_id {
+                if cid == self.player_id {
+                    continue;
+                }
+                let Some(carrier) = self.remote_players.iter().find(|p| p.id == cid && p.alive)
+                else {
+                    continue;
+                };
+                Vec3::new(carrier.center[0], carrier.center[1] + 1.05, carrier.center[2])
+            } else {
+                let pos = Vec3::from_array(flag.position);
+                if flag.at_base {
+                    push_textured_box(
+                        &mut verts,
+                        &mut idx,
+                        [pos.x - 0.6, pos.y - 0.08, pos.z - 0.6],
+                        [pos.x + 0.6, pos.y + 0.14, pos.z + 0.6],
+                        flag_tex,
+                        flag_tex,
+                        TextureKind::GunmetalBrushed as u32,
+                    );
+                }
+                pos
+            };
+            push_textured_box(
+                &mut verts,
+                &mut idx,
+                [fp.x - 0.05, fp.y, fp.z - 0.05],
+                [fp.x + 0.05, fp.y + 2.1, fp.z + 0.05],
+                pole_tex,
+                pole_tex,
+                pole_tex,
+            );
+            let wave = (self.world.elapsed_time() * 4.5).sin() * 0.06;
+            push_textured_box(
+                &mut verts,
+                &mut idx,
+                [fp.x + 0.05, fp.y + 1.35, fp.z - 0.04 + wave],
+                [fp.x + 0.85, fp.y + 2.02, fp.z + 0.04 - wave],
+                flag_tex,
+                flag_tex,
+                flag_tex,
+            );
+        }
+
         // Render all remote OpenArena gladiators (active custom .glb model OR armored voxel gladiator + 3D weapon + reload & walk anim)
         for rp in &self.remote_players {
             if rp.id == self.player_id || !rp.alive {
@@ -1254,7 +1431,13 @@ impl MpClient {
                 ..Default::default()
             });
 
-            let armor = player_color_tex(rp.color_idx);
+            let armor = if self.match_info.mode.is_team_based() && rp.team == 1 {
+                TextureKind::CrimsonPortal as u32
+            } else if self.match_info.mode.is_team_based() && rp.team == 2 {
+                TextureKind::PlasmaCore as u32
+            } else {
+                player_color_tex(rp.color_idx)
+            };
             let dark = TextureKind::GunmetalBrushed as u32;
             let steel = TextureKind::SteelPlates as u32;
             let brass = TextureKind::BrassTrim as u32;

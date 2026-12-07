@@ -33,12 +33,13 @@ pub enum ItemModelKind {
     LargeRocket = 8,
     SmallCell = 9,
     LargeCell = 10,
+    Backpack = 11,
 }
 
 impl ItemModelKind {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
-    pub const ALL: [ItemModelKind; 11] = [
+    pub const ALL: [ItemModelKind; 12] = [
         ItemModelKind::Health10,
         ItemModelKind::Health25,
         ItemModelKind::Health100,
@@ -50,6 +51,7 @@ impl ItemModelKind {
         ItemModelKind::LargeRocket,
         ItemModelKind::SmallCell,
         ItemModelKind::LargeCell,
+        ItemModelKind::Backpack,
     ];
 
     pub fn index(self) -> usize {
@@ -112,6 +114,11 @@ impl ItemModelKind {
                 "item large_cell",
                 "MS-DOS - Quake - Ammo - Large Cell (1).zip",
                 0.60,
+            ),
+            ItemModelKind::Backpack => (
+                "item backpack",
+                "MS-DOS - Quake - Powerups - Backpack.zip",
+                0.56,
             ),
         }
     }
@@ -523,6 +530,7 @@ fn cached_item_models() -> &'static [Option<ItemModel>; ItemModelKind::COUNT] {
             load_item_model_kind(ItemModelKind::LargeRocket),
             load_item_model_kind(ItemModelKind::SmallCell),
             load_item_model_kind(ItemModelKind::LargeCell),
+            load_item_model_kind(ItemModelKind::Backpack),
         ]
     })
 }

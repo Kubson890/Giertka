@@ -526,6 +526,11 @@ impl TopDownState {
                 return Some(SelectedEntity::Trigger(i));
             }
         }
+        for (i, sp) in level.player_spawns.iter().enumerate() {
+            if self.world3_to_screen(rect, plane, sp.position).distance(ptr) <= pick_tol {
+                return Some(SelectedEntity::PlayerSpawn(i));
+            }
+        }
         for (i, l) in level.lights.iter().enumerate() {
             if self.world3_to_screen(rect, plane, l.position).distance(ptr) <= pick_tol {
                 return Some(SelectedEntity::Light(i));
@@ -536,6 +541,7 @@ impl TopDownState {
 
     fn entity_orig_pair(level: &Level, ent: SelectedEntity) -> Option<([f32; 3], [f32; 3])> {
         match ent {
+            SelectedEntity::PlayerSpawn(i) => level.player_spawns.get(i).map(|s| (s.position, [0.0; 3])),
             SelectedEntity::Exit(i) => level.exits.get(i).map(|e| (e.min, e.max)),
             SelectedEntity::Mover(i) => level.movers.get(i).map(|m| (m.min, m.max)),
             SelectedEntity::JumpPad(i) => level.jump_pads.get(i).map(|p| (p.position, [0.0; 3])),
@@ -933,11 +939,18 @@ pub fn draw_ortho_canvas(
             PickupKind::Health | PickupKind::HealthSmall => egui::Color32::from_rgb(255, 75, 95),
             PickupKind::MegaHealth => egui::Color32::from_rgb(255, 215, 65),
             PickupKind::Armor => egui::Color32::from_rgb(75, 190, 255),
-            PickupKind::Ammo
-            | PickupKind::AmmoShells
-            | PickupKind::AmmoNails
-            | PickupKind::AmmoRockets
-            | PickupKind::AmmoCells => egui::Color32::from_rgb(245, 210, 65),
+            PickupKind::Ammo | PickupKind::AmmoShellsSmall | PickupKind::AmmoShells => {
+                egui::Color32::from_rgb(255, 175, 70)
+            }
+            PickupKind::AmmoNailsSmall | PickupKind::AmmoNails => {
+                egui::Color32::from_rgb(245, 210, 65)
+            }
+            PickupKind::AmmoRocketsSmall | PickupKind::AmmoRockets => {
+                egui::Color32::from_rgb(255, 95, 55)
+            }
+            PickupKind::AmmoCellsSmall | PickupKind::AmmoCells => {
+                egui::Color32::from_rgb(85, 225, 255)
+            }
             PickupKind::WeaponShotgun => egui::Color32::from_rgb(255, 165, 75),
             PickupKind::WeaponNailgun => egui::Color32::from_rgb(245, 200, 95),
             PickupKind::WeaponRocketLauncher => egui::Color32::from_rgb(255, 95, 55),
@@ -947,6 +960,7 @@ pub fn draw_ortho_canvas(
             PickupKind::KeyGold => egui::Color32::from_rgb(255, 200, 45),
             PickupKind::QuadDamage => egui::Color32::from_rgb(195, 75, 255),
             PickupKind::Haste => egui::Color32::from_rgb(75, 255, 220),
+            PickupKind::Backpack => egui::Color32::from_rgb(245, 185, 80),
         };
         painter.rect_filled(
             egui::Rect::from_center_size(pp, egui::vec2(7.0, 7.0)),
@@ -1091,15 +1105,64 @@ pub fn draw_ortho_canvas(
         }
     }
 
-    // Draw Player Spawn
-    let sp = topdown.world3_to_screen(rect, plane, level.player_spawn);
-    painter.circle_filled(sp, 5.5, egui::Color32::from_rgb(60, 240, 90));
-    if plane == OrthoPlane::TopXZ {
-        let sp_dir = egui::vec2(level.player_yaw.sin(), -level.player_yaw.cos());
-        painter.line_segment(
-            [sp, sp + sp_dir * 16.0],
-            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(60, 240, 90)),
+    // Draw Player Spawns (Primary #1 + additional MP spawns)
+    let draw_spawn_marker = |pos: [f32; 3], yaw: f32, col: egui::Color32, num: usize, selected: bool| {
+        let p = topdown.world3_to_screen(rect, plane, pos);
+        painter.circle_filled(p, 5.5, col);
+        if selected {
+            painter.circle_stroke(p, 9.0, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
+        }
+        if plane == OrthoPlane::TopXZ {
+            let dir = egui::vec2(yaw.sin(), -yaw.cos());
+            painter.line_segment([p, p + dir * 16.0], egui::Stroke::new(2.0_f32, col));
+        }
+        painter.text(
+            p + egui::vec2(7.0, -7.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{num}"),
+            egui::FontId::proportional(10.0),
+            col,
         );
+    };
+    draw_spawn_marker(
+        level.player_spawn,
+        level.player_yaw,
+        egui::Color32::from_rgb(60, 240, 90),
+        1,
+        false,
+    );
+    for (idx_s, extra) in level.player_spawns.iter().enumerate() {
+        let team_col = match extra.team {
+            1 => egui::Color32::from_rgb(245, 75, 75),
+            2 => egui::Color32::from_rgb(75, 155, 255),
+            _ => egui::Color32::from_rgb(55, 225, 195),
+        };
+        draw_spawn_marker(
+            extra.position,
+            extra.yaw,
+            team_col,
+            idx_s + 2,
+            editor.selected_entity == Some(SelectedEntity::PlayerSpawn(idx_s)),
+        );
+    }
+    for flag in &level.flags {
+        let fp = topdown.world3_to_screen(rect, plane, flag.position);
+        let fcol = if flag.team == 1 {
+            egui::Color32::from_rgb(255, 65, 65)
+        } else {
+            egui::Color32::from_rgb(65, 150, 255)
+        };
+        let pts = vec![
+            fp + egui::vec2(0.0, -8.0),
+            fp + egui::vec2(7.0, 0.0),
+            fp + egui::vec2(0.0, 8.0),
+            fp + egui::vec2(-7.0, 0.0),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            fcol.linear_multiply(0.55),
+            egui::Stroke::new(1.5_f32, fcol),
+        ));
     }
 
     // Draw 3D Camera position (& FOV cone in TopXZ)
@@ -1424,6 +1487,7 @@ pub fn draw_ortho_canvas(
                                     level.movers[i].min = nmin;
                                     level.movers[i].max = nmax;
                                 }
+                                SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => move_pt(&mut level.player_spawns[i].position),
                                 SelectedEntity::JumpPad(i) if i < level.jump_pads.len() => move_pt(&mut level.jump_pads[i].position),
                                 SelectedEntity::Teleporter(i) if i < level.teleporters.len() => move_pt(&mut level.teleporters[i].source),
                                 SelectedEntity::Enemy(i) if i < level.enemies.len() => move_pt(&mut level.enemies[i].position),
@@ -1607,11 +1671,30 @@ pub fn draw_ortho_canvas(
                         editor.snap_round(camera_3d.position[wa])
                     });
                     editor.push_undo(level);
-                    level.player_spawn = pos;
-                    editor.status_msg = format!(
-                        "Ustawiono spawn 2D: ({:.1}, {:.1}, {:.1})",
-                        pos[0], pos[1], pos[2]
-                    );
+                    if editor.new_spawn_add_extra {
+                        let id = level.alloc_id();
+                        level.player_spawns.push(crate::level::PlayerSpawnPoint {
+                            id,
+                            position: pos,
+                            yaw: level.player_yaw,
+                            team: editor.new_spawn_team,
+                        });
+                        editor.selected_entity =
+                            Some(SelectedEntity::PlayerSpawn(level.player_spawns.len() - 1));
+                        editor.status_msg = format!(
+                            "Dodano spawn MP #{} (2D): ({:.1}, {:.1}, {:.1})",
+                            level.player_spawns.len() + 1,
+                            pos[0],
+                            pos[1],
+                            pos[2]
+                        );
+                    } else {
+                        level.player_spawn = pos;
+                        editor.status_msg = format!(
+                            "Ustawiono główny spawn 2D: ({:.1}, {:.1}, {:.1})",
+                            pos[0], pos[1], pos[2]
+                        );
+                    }
                 }
                 EditorTool::PlaceMover => {
                     let u0 = editor.snap_floor(world_uv[0]);

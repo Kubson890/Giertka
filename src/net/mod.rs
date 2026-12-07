@@ -457,8 +457,9 @@ mod tests {
         let _ = srv.tick(0.05);
         assert!(srv.players.get(&1).unwrap().unlocked_weapons[3]);
         assert!(!srv.pickups[p_idx].active);
-        // Move player away from spawner before waiting for regeneration
-        srv.players.get_mut(&1).unwrap().player.center += glam::Vec3::new(10.0, 0.0, 0.0);
+        // Move player away from spawner (toward arena center) before waiting for regeneration
+        let dir_x = if ppos.x >= 0.0 { -1.0 } else { 1.0 };
+        srv.players.get_mut(&1).unwrap().player.center += glam::Vec3::new(dir_x * 6.0, 0.0, 0.0);
         for _ in 0..70 {
             let _ = srv.tick(0.05);
         }
@@ -794,6 +795,214 @@ mod tests {
             NetEventKind::Chat { sender, text, color_idx: None, is_server: true }
             if sender == "SERWER" && text == "Restart mapy za minutę"
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_player_spawns_distribute_players_without_stacking() {
+        let dir = temp_server_dir("multi_spawns");
+        let maps_dir = dir.join("maps");
+        std::fs::create_dir_all(&maps_dir).unwrap();
+        let mut custom = crate::level::Level::empty("multi_spawns");
+        custom.add_block([-30.0, -1.0, -30.0], [30.0, 0.0, 30.0], 0, 0, 0);
+        custom.player_spawn = [-15.0, 0.5, 0.0];
+        custom.player_yaw = 0.0;
+        let id2 = custom.alloc_id();
+        custom.player_spawns.push(crate::level::PlayerSpawnPoint {
+            id: id2,
+            position: [15.0, 0.5, 0.0],
+            yaw: std::f32::consts::PI,
+            team: 0,
+        });
+        custom.save_to_file(&maps_dir.join("arena.json")).unwrap();
+
+        let mut srv = ArenaServer::new(&dir, None).unwrap();
+        let addr1: SocketAddr = "127.0.0.1:41601".parse().unwrap();
+        let addr2: SocketAddr = "127.0.0.1:41602".parse().unwrap();
+        let _ = srv.handle_packet(
+            addr1,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "P1".to_string(),
+                color_idx: 0,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+        let _ = srv.handle_packet(
+            addr2,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "P2".to_string(),
+                color_idx: 1,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+
+        let positions: Vec<glam::Vec3> = srv.players.values().map(|p| p.player.center).collect();
+        assert_eq!(positions.len(), 2);
+        assert!(
+            positions[0].distance(positions[1]) > 20.0,
+            "second player should spawn on distant extra spawn point, got {:?}",
+            positions
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tdm_blocks_friendly_fire_and_drops_backpack_on_death() {
+        let dir = temp_server_dir("tdm_backpack");
+        let mut srv = ArenaServer::new(&dir, None).unwrap();
+        let mut cfg = srv.config.clone();
+        cfg.mode = MatchMode::TeamDeathmatch;
+        srv.apply_config(cfg).unwrap();
+
+        let addrs: [SocketAddr; 3] = [
+            "127.0.0.1:41701".parse().unwrap(),
+            "127.0.0.1:41702".parse().unwrap(),
+            "127.0.0.1:41703".parse().unwrap(),
+        ];
+        for (i, addr) in addrs.iter().enumerate() {
+            let _ = srv.handle_packet(
+                *addr,
+                ClientMsg::Join {
+                    protocol: PROTOCOL_VERSION,
+                    name: format!("Player{i}"),
+                    color_idx: i as u8,
+                    model_hash: 0,
+                    model_name: String::new(),
+                    model_bytes: 0,
+                },
+            );
+        }
+        // Teams balance: Player0 -> 1, Player1 -> 2, Player2 -> 1
+        let p0 = *srv.addr_to_id.get(&addrs[0]).unwrap();
+        let p1 = *srv.addr_to_id.get(&addrs[1]).unwrap();
+        let p2 = *srv.addr_to_id.get(&addrs[2]).unwrap();
+        assert_eq!(srv.players[&p0].team, 1);
+        assert_eq!(srv.players[&p1].team, 2);
+        assert_eq!(srv.players[&p2].team, 1);
+
+        // Friendly fire p0 -> p2 must deal 0 damage
+        let hp_before = srv.players[&p2].hp;
+        srv.apply_damage_to_player(p2, Some(p0), 60, glam::Vec3::ZERO, "Railgun");
+        assert_eq!(srv.players[&p2].hp, hp_before);
+
+        // Enemy kill p0 -> p1 drops a backpack, scores team 1, and tracks killed_by_id
+        srv.apply_damage_to_player(p1, Some(p0), 250, glam::Vec3::ZERO, "Railgun");
+        assert!(!srv.players[&p1].alive);
+        assert_eq!(srv.players[&p1].killed_by_id, Some(p0));
+        assert_eq!(srv.team_scores[0], 1);
+        assert_eq!(srv.backpacks.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctf_flag_pickup_capture_and_bot_voting_work() {
+        let dir = temp_server_dir("ctf_bots_vote");
+        let maps_dir = dir.join("maps");
+        std::fs::create_dir_all(&maps_dir).unwrap();
+        for m in ["arena.json", "citadel.json", "dm_alt.json"] {
+            let mut lvl = crate::level::Level::empty(m);
+            lvl.add_block([-25.0, -1.0, -25.0], [25.0, 0.0, 25.0], 0, 0, 0);
+            lvl.player_spawn = [-10.0, 0.5, 0.0];
+            let sid2 = lvl.alloc_id();
+            lvl.player_spawns.push(crate::level::PlayerSpawnPoint {
+                id: sid2,
+                position: [10.0, 0.5, 0.0],
+                yaw: 0.0,
+                team: 2,
+            });
+            let f1 = lvl.alloc_id();
+            lvl.flags.push(crate::level::FlagSpawn {
+                id: f1,
+                team: 1,
+                position: [-12.0, 0.5, 0.0],
+            });
+            let f2 = lvl.alloc_id();
+            lvl.flags.push(crate::level::FlagSpawn {
+                id: f2,
+                team: 2,
+                position: [12.0, 0.5, 0.0],
+            });
+            lvl.save_to_file(&maps_dir.join(m)).unwrap();
+        }
+
+        let mut srv = ArenaServer::new(&dir, None).unwrap();
+        let mut cfg = srv.config.clone();
+        cfg.mode = MatchMode::CaptureTheFlag;
+        cfg.frag_limit = 5;
+        cfg.bot_count = 3;
+        cfg.rounds_per_map = 1;
+        cfg.map_rotation = vec![
+            "arena.json".to_string(),
+            "citadel.json".to_string(),
+            "dm_alt.json".to_string(),
+        ];
+        srv.apply_config(cfg).unwrap();
+
+        // 3 arena bots spawned automatically
+        assert_eq!(srv.players.values().filter(|p| p.is_bot).count(), 3);
+        assert_eq!(srv.flags.len(), 2);
+
+        // Human joins team 1 (if needed, force team 1 to test deterministic capture)
+        let addr: SocketAddr = "127.0.0.1:41750".parse().unwrap();
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "CapTester".to_string(),
+                color_idx: 0,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+        let hid = *srv.addr_to_id.get(&addr).unwrap();
+        if let Some(hp) = srv.players.get_mut(&hid) {
+            hp.team = 1;
+            hp.alive = true;
+            hp.player.center = glam::Vec3::new(12.0, 0.8, 0.0); // stand on blue flag
+        }
+        // Step 1 tick: pick up blue flag
+        let _ = srv.tick(1.0 / 60.0);
+        assert!(srv.flags.iter().any(|f| f.team == 2 && f.carrier_id == Some(hid)));
+
+        // Return to red pedestal and cap! (frag_limit=5 triggers Intermission via tick!)
+        if let Some(hp) = srv.players.get_mut(&hid) {
+            hp.player.center = glam::Vec3::new(-12.0, 0.8, 0.0);
+        }
+        if let Some(red_flag) = srv.flags.iter_mut().find(|f| f.team == 1) {
+            red_flag.at_base = true;
+            red_flag.carrier_id = None;
+            red_flag.pos = red_flag.base_pos;
+        }
+        let _ = srv.tick(1.0 / 60.0);
+        assert!(srv.team_scores[0] >= 5);
+        assert_eq!(srv.match_state, MatchState::Intermission);
+        assert!(!srv.vote_candidates.is_empty());
+
+        // Vote for the last map option and let intermission finish naturally
+        let vote_target_idx = srv.vote_candidates.len() - 1;
+        let expected_file = srv.vote_candidates[vote_target_idx].0.clone();
+        let _ = srv.handle_packet(
+            addr,
+            ClientMsg::VoteMap {
+                option_idx: vote_target_idx as u8,
+            },
+        );
+        assert_eq!(srv.players[&hid].my_vote, Some(vote_target_idx as u8));
+        for _ in 0..12 {
+            let _ = srv.tick(1.0);
+        }
+        assert_eq!(srv.match_state, MatchState::Playing);
+        assert_eq!(srv.config.active_map, expected_file);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

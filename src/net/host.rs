@@ -19,6 +19,7 @@ pub struct HostMatchConfig {
     pub mode: MatchMode,
     pub frag_limit: i32,
     pub max_players: usize,
+    pub bot_count: usize,
     pub port: u16,
     pub allow_custom_models: bool,
     pub enable_upnp: bool,
@@ -32,6 +33,7 @@ impl Default for HostMatchConfig {
             mode: MatchMode::Deathmatch,
             frag_limit: 20,
             max_players: 8,
+            bot_count: 0,
             port: DEFAULT_GAME_PORT,
             allow_custom_models: true,
             enable_upnp: true,
@@ -101,6 +103,7 @@ impl HostedServerHandle {
         srv.config.mode = cfg.mode;
         srv.config.frag_limit = cfg.frag_limit.clamp(0, 200);
         srv.config.max_players = cfg.max_players.clamp(2, 32);
+        srv.config.bot_count = cfg.bot_count.min(srv.config.max_players.saturating_sub(1)).min(11);
         srv.config.allow_custom_models = cfg.allow_custom_models;
         srv.config.active_map = map_name.clone();
         srv.config.map_rotation = vec![map_name.clone()];

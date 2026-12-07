@@ -55,6 +55,15 @@ pub struct ServerPlayer {
     pub alive: bool,
     pub respawn_timer: f32,
     pub killed_by: String,
+    pub killed_by_id: Option<u32>,
+    pub team: u8,
+    pub is_bot: bool,
+    pub bot_think_timer: f32,
+    pub bot_strafe_dir: f32,
+    pub bot_target_pt: Option<Vec3>,
+    pub multi_kill: u32,
+    pub multi_kill_timer: f32,
+    pub my_vote: Option<u8>,
     pub weapon: WeaponKind,
     pub clips: [i32; 4],
     pub reserve: [i32; 4],
@@ -105,6 +114,23 @@ pub struct PendingModelUpload {
     pub received_bytes: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct ArenaBackpackDrop {
+    pub position: Vec3,
+    pub weapon: WeaponKind,
+    pub ttl: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArenaFlag {
+    pub team: u8, // 1 = Red, 2 = Blue
+    pub base_pos: Vec3,
+    pub pos: Vec3,
+    pub at_base: bool,
+    pub carrier_id: Option<u32>,
+    pub drop_timer: f32,
+}
+
 pub struct ArenaServer {
     pub data_dir: PathBuf,
     pub maps_dir: PathBuf,
@@ -118,10 +144,15 @@ pub struct ArenaServer {
     pub map_hash: u64,
     pub level_blocks_static: Vec<Block>,
     pub spawn_points: Vec<(Vec3, f32)>,
+    pub spawn_points_with_team: Vec<(Vec3, f32, u8)>,
 
     pub players: HashMap<u32, ServerPlayer>,
     pub addr_to_id: HashMap<SocketAddr, u32>,
     pub pickups: Vec<ArenaPickupState>,
+    pub backpacks: Vec<ArenaBackpackDrop>,
+    pub flags: Vec<ArenaFlag>,
+    pub team_scores: [i32; 2],
+    pub vote_candidates: Vec<(String, String)>,
     pub destructibles: Vec<DestructibleRuntime>,
     pub enemies: Vec<EnemyRuntime>,
     pub movers: Vec<MoverRuntime>,
@@ -170,9 +201,14 @@ impl ArenaServer {
             map_hash,
             level_blocks_static: Vec::new(),
             spawn_points: Vec::new(),
+            spawn_points_with_team: Vec::new(),
             players: HashMap::new(),
             addr_to_id: HashMap::new(),
             pickups: Vec::new(),
+            backpacks: Vec::new(),
+            flags: Vec::new(),
+            team_scores: [0, 0],
+            vote_candidates: Vec::new(),
             destructibles: Vec::new(),
             enemies: Vec::new(),
             movers: Vec::new(),
@@ -191,6 +227,7 @@ impl ArenaServer {
         };
         srv.time_remaining = srv.config.time_limit_secs;
         srv.rebuild_world_from_level();
+        srv.sync_bots();
         srv.log_line(format!(
             "Serwer uruchomiony: mapa '{}' ({}), tryb {}",
             srv.config.active_map,
@@ -251,7 +288,16 @@ impl ArenaServer {
 
     fn rebuild_world_from_level(&mut self) {
         self.level_blocks_static = self.level.blocks.clone();
-        self.spawn_points = Self::collect_spawn_points(&self.level);
+        self.spawn_points_with_team = Self::collect_spawn_points_with_team(&self.level);
+        self.spawn_points = self
+            .spawn_points_with_team
+            .iter()
+            .map(|&(p, y, _)| (p, y))
+            .collect();
+        self.backpacks.clear();
+        self.team_scores = [0, 0];
+        self.vote_candidates.clear();
+        self.rebuild_flags();
         self.movers = self
             .level
             .movers
@@ -326,14 +372,20 @@ impl ArenaServer {
         self.intermission_timer = 0.0;
     }
 
-    fn collect_spawn_points(lvl: &Level) -> Vec<(Vec3, f32)> {
+    fn collect_spawn_points_with_team(lvl: &Level) -> Vec<(Vec3, f32, u8)> {
         let mut pts = Vec::new();
         let primary = Vec3::from_array(lvl.player_spawn);
-        pts.push((primary, lvl.player_yaw));
+        pts.push((primary, lvl.player_yaw, 1));
+        for sp in &lvl.player_spawns {
+            pts.push((Vec3::from_array(sp.position), sp.yaw, sp.team));
+        }
+        if !lvl.player_spawns.is_empty() {
+            return pts;
+        }
 
-        // Reuse open enemy spawn locations as distributed OpenArena deathmatch spawns!
+        // Fallback dla starszych map z jednym spawnem: użyj bezpiecznych wolnych miejsc po wrogach.
         let test_extents = Vec3::new(0.45, 0.95, 0.45);
-        for e in &lvl.enemies {
+        for (idx, e) in lvl.enemies.iter().enumerate() {
             let p = Vec3::from_array(e.position);
             if p.distance_squared(primary) < 4.0 {
                 continue;
@@ -346,23 +398,90 @@ impl ArenaServer {
                 } else {
                     0.0
                 };
-                pts.push((p + Vec3::Y * 0.05, yaw));
+                let team = if idx % 2 == 0 { 2 } else { 1 };
+                pts.push((p + Vec3::Y * 0.05, yaw, team));
             }
         }
         pts
     }
 
+    fn rebuild_flags(&mut self) {
+        self.flags.clear();
+        if self.config.mode != MatchMode::CaptureTheFlag {
+            return;
+        }
+        let red_explicit = self.level.flags.iter().find(|f| f.team == 1);
+        let blue_explicit = self.level.flags.iter().find(|f| f.team == 2);
+        let red_pos = red_explicit
+            .map(|f| Vec3::from_array(f.position))
+            .or_else(|| self.spawn_points.first().map(|(p, _)| *p + Vec3::Y * 0.45))
+            .unwrap_or(Vec3::new(0.0, 0.6, 8.0));
+        let blue_pos = blue_explicit
+            .map(|f| Vec3::from_array(f.position))
+            .or_else(|| {
+                self.spawn_points
+                    .iter()
+                    .max_by(|a, b| a.0.distance_squared(red_pos).total_cmp(&b.0.distance_squared(red_pos)))
+                    .map(|(p, _)| *p + Vec3::Y * 0.45)
+            })
+            .unwrap_or(Vec3::new(0.0, 0.6, -8.0));
+
+        for (team, base) in [(1_u8, red_pos), (2_u8, blue_pos)] {
+            self.flags.push(ArenaFlag {
+                team,
+                base_pos: base,
+                pos: base,
+                at_base: true,
+                carrier_id: None,
+                drop_timer: 0.0,
+            });
+        }
+    }
+
+    fn assign_team(&self) -> u8 {
+        if !self.config.mode.is_team_based() {
+            return 0;
+        }
+        let red = self.players.values().filter(|p| p.team == 1).count();
+        let blue = self.players.values().filter(|p| p.team == 2).count();
+        if red <= blue { 1 } else { 2 }
+    }
+
+    fn is_friendly(&self, a_id: u32, b_id: u32) -> bool {
+        if !self.config.mode.is_team_based() || a_id == b_id || a_id == 0 || b_id == 0 {
+            return false;
+        }
+        match (self.players.get(&a_id), self.players.get(&b_id)) {
+            (Some(a), Some(b)) => a.team != 0 && a.team == b.team,
+            _ => false,
+        }
+    }
+
     fn best_spawn_point(&self, exclude_id: u32) -> (Vec3, f32) {
-        if self.spawn_points.len() <= 1 {
-            return self
-                .spawn_points
+        let wanted_team = self.players.get(&exclude_id).map(|p| p.team).unwrap_or(0);
+        let team_pts: Vec<(Vec3, f32)> = if wanted_team != 0 {
+            self.spawn_points_with_team
+                .iter()
+                .filter(|&&(_, _, t)| t == wanted_team)
+                .map(|&(p, y, _)| (p, y))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pool = if !team_pts.is_empty() {
+            &team_pts
+        } else {
+            &self.spawn_points
+        };
+        if pool.len() <= 1 {
+            return pool
                 .first()
                 .copied()
                 .unwrap_or((Vec3::new(0.0, 1.0, 0.0), 0.0));
         }
-        let mut best = self.spawn_points[0];
+        let mut best = pool[0];
         let mut best_min_d2 = -1.0_f32;
-        for &(pos, yaw) in &self.spawn_points {
+        for &(pos, yaw) in pool {
             let mut min_d2 = f32::MAX;
             for p in self.players.values() {
                 if p.id != exclude_id && p.alive {
@@ -395,6 +514,8 @@ impl ArenaServer {
             sp.alive = true;
             sp.respawn_timer = 0.0;
             sp.killed_by.clear();
+            sp.multi_kill = 0;
+            sp.multi_kill_timer = 0.0;
             sp.weapon = if instagib {
                 WeaponKind::Railgun
             } else {
@@ -483,13 +604,16 @@ impl ArenaServer {
         self.rebuild_world_from_level();
 
         let ids: Vec<u32> = self.players.keys().copied().collect();
+        for p in self.players.values_mut() {
+            p.alive = false;
+            p.frags = 0;
+            p.deaths = 0;
+            p.my_vote = None;
+        }
         for pid in ids {
-            if let Some(p) = self.players.get_mut(&pid) {
-                p.frags = 0;
-                p.deaths = 0;
-            }
             self.spawn_player_entity(pid);
         }
+        self.sync_bots();
 
         let map_name = self.level.name.clone();
         let total_len = self.map_bytes.len();
@@ -508,12 +632,31 @@ impl ArenaServer {
 
     pub fn apply_config(&mut self, mut next: ServerConfig) -> Result<(), String> {
         let map_changed = sanitize_map_filename(&next.active_map) != self.config.active_map;
+        let mode_changed = next.mode != self.config.mode;
         next.sanitize();
         next.save(&self.config_path)?;
         self.config = next;
         for sp in self.players.values_mut() {
             sp.player.config.gravity = 21.0 * self.config.gravity_scale;
         }
+        if mode_changed {
+            self.team_scores = [0, 0];
+            if self.config.mode.is_team_based() {
+                let ids: Vec<u32> = self.players.keys().copied().collect();
+                for (idx, pid) in ids.into_iter().enumerate() {
+                    if let Some(p) = self.players.get_mut(&pid) {
+                        p.team = if idx % 2 == 0 { 1 } else { 2 };
+                        p.color_idx = if p.team == 1 { 0 } else { 1 };
+                    }
+                }
+            } else {
+                for p in self.players.values_mut() {
+                    p.team = 0;
+                }
+            }
+            self.rebuild_flags();
+        }
+        self.sync_bots();
         if map_changed {
             let target = self.config.active_map.clone();
             let _ = self.switch_map(&target);
@@ -535,13 +678,16 @@ impl ArenaServer {
         self.current_round += 1;
         self.rebuild_world_from_level();
         let ids: Vec<u32> = self.players.keys().copied().collect();
+        for p in self.players.values_mut() {
+            p.alive = false;
+            p.frags = 0;
+            p.deaths = 0;
+            p.my_vote = None;
+        }
         for pid in ids {
-            if let Some(p) = self.players.get_mut(&pid) {
-                p.frags = 0;
-                p.deaths = 0;
-            }
             self.spawn_player_entity(pid);
         }
+        self.sync_bots();
         let msg = format!(
             "Runda {}/{} na mapie: {}",
             self.current_round, self.config.rounds_per_map, self.level.name
@@ -709,17 +855,21 @@ impl ArenaServer {
                     }
                 }
                 if self.players.len() >= self.config.max_players {
-                    out.push((
-                        addr,
-                        ServerMsg::JoinRejected {
-                            reason: format!(
-                                "Serwer pełny ({}/{})",
-                                self.players.len(),
-                                self.config.max_players
-                            ),
-                        },
-                    ));
-                    return out;
+                    if let Some(bot_id) = self.players.values().find(|p| p.is_bot).map(|b| b.id) {
+                        self.players.remove(&bot_id);
+                    } else {
+                        out.push((
+                            addr,
+                            ServerMsg::JoinRejected {
+                                reason: format!(
+                                    "Serwer pełny ({}/{})",
+                                    self.players.len(),
+                                    self.config.max_players
+                                ),
+                            },
+                        ));
+                        return out;
+                    }
                 }
 
                 let pid = self.next_player_id;
@@ -762,17 +912,32 @@ impl ArenaServer {
                     dash: false,
                     use_pressed: false,
                 };
+                let assigned_team = self.assign_team();
+                let assigned_color = match assigned_team {
+                    1 => 0,
+                    2 => 1,
+                    _ => color_idx.min((PLAYER_COLORS.len() - 1) as u8),
+                };
                 let sp = ServerPlayer {
                     id: pid,
                     addr,
                     name: final_name.clone(),
-                    color_idx: color_idx.min((PLAYER_COLORS.len() - 1) as u8),
+                    color_idx: assigned_color,
                     player: Player::from_spawn(Vec3::ZERO),
                     hp: 100,
                     armor: 50,
                     alive: true,
                     respawn_timer: 0.0,
                     killed_by: String::new(),
+                    killed_by_id: None,
+                    team: assigned_team,
+                    is_bot: false,
+                    bot_think_timer: 0.0,
+                    bot_strafe_dir: 1.0,
+                    bot_target_pt: None,
+                    multi_kill: 0,
+                    multi_kill_timer: 0.0,
+                    my_vote: None,
                     weapon: WeaponKind::Shotgun,
                     clips: [6, 30, 4, 5],
                     reserve: [30, 120, 16, 15],
@@ -966,8 +1131,21 @@ impl ArenaServer {
                     }
                 }
             }
+            ClientMsg::VoteMap { option_idx } => {
+                if self.match_state == MatchState::Intermission
+                    && (option_idx as usize) < self.vote_candidates.len()
+                {
+                    if let Some(&pid) = self.addr_to_id.get(&addr) {
+                        if let Some(sp) = self.players.get_mut(&pid) {
+                            sp.last_heard_secs = self.server_time;
+                            sp.my_vote = Some(option_idx);
+                        }
+                    }
+                }
+            }
             ClientMsg::Disconnect => {
                 if let Some(pid) = self.addr_to_id.remove(&addr) {
+                    self.drop_carried_flag(pid);
                     if let Some(sp) = self.players.remove(&pid) {
                         self.log_line(format!("Rozłączył się gracz: {}", sp.name));
                         self.push_event(NetEventKind::Announcement {
@@ -1014,14 +1192,15 @@ impl ArenaServer {
             }
         }
 
-        // Disconnect timed-out players
+        // Disconnect timed-out human players (never time out bots)
         let timed_out: Vec<(u32, SocketAddr, String)> = self
             .players
             .values()
-            .filter(|p| self.server_time - p.last_heard_secs > CLIENT_TIMEOUT_SECS)
+            .filter(|p| !p.is_bot && self.server_time - p.last_heard_secs > CLIENT_TIMEOUT_SECS)
             .map(|p| (p.id, p.addr, p.name.clone()))
             .collect();
         for (pid, addr, name) in timed_out {
+            self.drop_carried_flag(pid);
             self.players.remove(&pid);
             self.addr_to_id.remove(&addr);
             self.log_line(format!("Timeout gracza: {name}"));
@@ -1029,6 +1208,7 @@ impl ArenaServer {
                 text: format!("{name} stracił połączenie"),
             });
         }
+        self.sync_bots();
 
         if self.match_state == MatchState::Intermission {
             self.intermission_timer -= dt;
@@ -1036,7 +1216,7 @@ impl ArenaServer {
                 if self.current_round < self.config.rounds_per_map {
                     self.advance_round_same_map();
                 } else {
-                    self.next_map();
+                    self.advance_to_voted_or_next_map();
                 }
             }
             return self.build_all_snapshots();
@@ -1192,6 +1372,12 @@ impl ArenaServer {
             }
         }
 
+        for bk in &mut self.backpacks {
+            bk.ttl -= dt;
+        }
+        self.backpacks.retain(|bk| bk.ttl > 0.0);
+        self.step_bots(dt);
+
         // 3. Step all players (movement, weapons, triggers, hazards)
         let player_ids: Vec<u32> = self.players.keys().copied().collect();
         let mut pending_shots: Vec<(u32, WeaponKind, Vec3, f32, f32)> = Vec::new();
@@ -1206,6 +1392,10 @@ impl ArenaServer {
             sp.muzzle_flash = (sp.muzzle_flash - dt * 10.0).max(0.0);
             sp.damage_flash = (sp.damage_flash - dt * 2.2).max(0.0);
             sp.hit_marker_timer = (sp.hit_marker_timer - dt).max(0.0);
+            sp.multi_kill_timer = (sp.multi_kill_timer - dt).max(0.0);
+            if sp.multi_kill_timer <= 0.0 {
+                sp.multi_kill = 0;
+            }
             sp.dash_cooldown = (sp.dash_cooldown - dt).max(0.0);
             sp.dash_timer = (sp.dash_timer - dt).max(0.0);
             sp.quad_timer = (sp.quad_timer - dt).max(0.0);
@@ -1355,12 +1545,13 @@ impl ArenaServer {
             }
 
             // Pickups
-            for pk in &mut self.pickups {
+            for (pick_idx, pk) in self.pickups.iter_mut().enumerate() {
                 if !pk.active {
                     continue;
                 }
                 if sp.player.center.distance(pk.position + Vec3::Y * 0.4) < 1.35 {
-                    let consumed = match pk.kind {
+                    let eff_kind = pk.kind.resolved_ammo_kind(pick_idx).unwrap_or(pk.kind);
+                    let consumed = match eff_kind {
                         PickupKind::Health if sp.hp < 150 => {
                             sp.hp = (sp.hp + 35).min(150);
                             true
@@ -1377,27 +1568,44 @@ impl ArenaServer {
                             sp.armor = (sp.armor + 40).min(150);
                             true
                         }
-                        PickupKind::Ammo => {
-                            sp.reserve[0] += 12;
-                            sp.reserve[1] += 45;
-                            sp.reserve[2] += 6;
-                            sp.reserve[3] += 5;
+                        PickupKind::AmmoShellsSmall => {
+                            sp.reserve[0] += 8;
                             true
                         }
                         PickupKind::AmmoShells => {
                             sp.reserve[0] += 16;
                             true
                         }
+                        PickupKind::AmmoNailsSmall => {
+                            sp.reserve[1] += 20;
+                            true
+                        }
                         PickupKind::AmmoNails => {
                             sp.reserve[1] += 45;
+                            true
+                        }
+                        PickupKind::AmmoRocketsSmall => {
+                            sp.reserve[2] += 3;
                             true
                         }
                         PickupKind::AmmoRockets => {
                             sp.reserve[2] += 6;
                             true
                         }
+                        PickupKind::AmmoCellsSmall => {
+                            sp.reserve[3] += 4;
+                            true
+                        }
                         PickupKind::AmmoCells => {
                             sp.reserve[3] += 8;
+                            true
+                        }
+                        PickupKind::Backpack => {
+                            sp.reserve[0] += 8;
+                            sp.reserve[1] += 25;
+                            sp.reserve[2] += 4;
+                            sp.reserve[3] += 4;
+                            pending_move_events.push(NetEventKind::PickedBackpack { player_id: pid });
                             true
                         }
                         PickupKind::WeaponShotgun => {
@@ -1455,6 +1663,27 @@ impl ArenaServer {
                             _ => self.config.pickup_respawn_secs,
                         };
                     }
+                }
+            }
+
+            // Dropped Death Backpacks
+            let mut bi = 0;
+            while bi < self.backpacks.len() {
+                if sp.player.center.distance(self.backpacks[bi].position) < 1.35 {
+                    let drop = self.backpacks.swap_remove(bi);
+                    let dwi = weapon_index(drop.weapon);
+                    let first = !sp.unlocked_weapons[dwi];
+                    sp.unlocked_weapons[dwi] = true;
+                    sp.reserve[0] += 6;
+                    sp.reserve[1] += 20;
+                    sp.reserve[2] += 3;
+                    sp.reserve[3] += 4;
+                    if first && sp.clips[dwi] == 0 {
+                        sp.clips[dwi] = drop.weapon.clip_size();
+                    }
+                    pending_move_events.push(NetEventKind::PickedBackpack { player_id: pid });
+                } else {
+                    bi += 1;
                 }
             }
 
@@ -1785,37 +2014,30 @@ impl ArenaServer {
             self.explode_at(pos, owner_id, max_dmg, "Rocket Launcher", 0);
         }
 
+        // 4b. Step Capture The Flag
+        if self.config.mode == MatchMode::CaptureTheFlag {
+            self.step_ctf(dt);
+        }
+
         // 5. Check frag/time limits -> Intermission
-        let leader = self
-            .players
-            .values()
-            .max_by_key(|p| p.frags)
-            .map(|p| (p.name.clone(), p.frags));
-        let frag_hit = self.config.frag_limit > 0
-            && leader
-                .as_ref()
-                .is_some_and(|(_, f)| *f >= self.config.frag_limit);
-        let time_hit = self.time_remaining <= 0.0 && !self.players.is_empty();
+        let human_or_any = !self.players.is_empty();
+        let (leader_label, leader_score) = if self.config.mode.is_team_based() {
+            if self.team_scores[0] >= self.team_scores[1] {
+                ("Drużyna CZERWONA".to_string(), self.team_scores[0])
+            } else {
+                ("Drużyna NIEBIESKA".to_string(), self.team_scores[1])
+            }
+        } else {
+            self.players
+                .values()
+                .max_by_key(|p| p.frags)
+                .map(|p| (p.name.clone(), p.frags))
+                .unwrap_or_else(|| ("Brak".to_string(), 0))
+        };
+        let frag_hit = self.config.frag_limit > 0 && human_or_any && leader_score >= self.config.frag_limit;
+        let time_hit = self.time_remaining <= 0.0 && human_or_any;
         if frag_hit || time_hit {
-            self.match_state = MatchState::Intermission;
-            self.intermission_timer = 10.0;
-            let rotate_next = self.current_round >= self.config.rounds_per_map;
-            let next_txt = if rotate_next {
-                "zmiana mapy za 10s".to_string()
-            } else {
-                format!(
-                    "kolejna runda ({}/{}) za 10s",
-                    self.current_round + 1,
-                    self.config.rounds_per_map
-                )
-            };
-            let win_msg = if let Some((lname, lfrags)) = leader {
-                format!("Koniec rundy! Wygrywa {lname} ({lfrags} fragów) — {next_txt}")
-            } else {
-                format!("Koniec rundy — {next_txt}")
-            };
-            self.push_event(NetEventKind::Announcement { text: win_msg.clone() });
-            self.log_line(win_msg);
+            self.begin_intermission(leader_label, leader_score);
         }
 
         let mut out = self.build_all_snapshots();
@@ -1952,6 +2174,7 @@ impl ArenaServer {
             .collect();
 
         let mut melee_hits: Vec<(u32, i32, Vec3, &'static str)> = Vec::new();
+        let mut fish_events: Vec<(u8, [f32; 3])> = Vec::new();
         let mut spawned_bolts: Vec<ArenaProjectile> = Vec::new();
         let elapsed = self.server_time;
 
@@ -2015,6 +2238,9 @@ impl ArenaServer {
             }
 
             if chosen.is_some() {
+                if enemy.ai_state == EnemyAiState::Patrol && enemy.kind == EnemyKind::Fish {
+                    fish_events.push((0, enemy.position.to_array()));
+                }
                 enemy.ai_state = EnemyAiState::Chase;
             }
             let target = chosen.or_else(|| {
@@ -2146,6 +2372,7 @@ impl ArenaServer {
                             if dist < 1.85 && enemy.attack_cooldown <= 0.0 {
                                 enemy.attack_cooldown = 0.78;
                                 melee_hits.push((tpid, 14, flat * 3.8, enemy.kind.label()));
+                                fish_events.push((1, enemy.position.to_array()));
                             }
                             (
                                 flat,
@@ -2275,6 +2502,9 @@ impl ArenaServer {
         for (pid, dmg, push, label) in melee_hits {
             self.apply_damage_to_player(pid, None, dmg, push, label);
         }
+        for (kind, _pos) in fish_events {
+            self.push_event(NetEventKind::FishEvent { kind });
+        }
     }
 
     fn raycast_enemy(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(usize, f32, Vec3)> {
@@ -2321,9 +2551,13 @@ impl ArenaServer {
             return;
         }
         let mut died = false;
+        let mut overkill = false;
+        let enemy_kind;
+        let mut death_pos = Vec3::ZERO;
         let enemy_label;
         {
             let e = &mut self.enemies[idx];
+            enemy_kind = e.kind;
             e.hp -= damage;
             e.hit_flash = 1.0;
             e.knockback += knockback;
@@ -2332,6 +2566,19 @@ impl ArenaServer {
             if e.hp <= 0 {
                 e.alive = false;
                 died = true;
+                overkill = e.hp <= -20 || damage >= 75;
+                death_pos = e.center();
+            }
+        }
+        if died {
+            if enemy_kind == EnemyKind::Fish {
+                self.push_event(NetEventKind::FishEvent { kind: 2 });
+            }
+            if overkill {
+                self.push_event(NetEventKind::Gibs {
+                    pos: death_pos.to_array(),
+                    count: 14,
+                });
             }
         }
         if attacker_id != 0 {
@@ -2414,34 +2661,68 @@ impl ArenaServer {
         if amount <= 0 {
             return;
         }
+        if amount <= 0 {
+            return;
+        }
+        if let Some(aid) = attacker_id {
+            if self.is_friendly(aid, victim_id) {
+                return;
+            }
+        }
         let mut died = false;
+        let mut overkill = false;
+        let victim_airborne;
+        let mut drop_pos = Vec3::ZERO;
+        let mut drop_weapon = WeaponKind::Shotgun;
         let mut victim_name = String::new();
         if let Some(vp) = self.players.get_mut(&victim_id) {
             if !vp.alive {
                 return;
             }
+            victim_airborne = !vp.player.grounded && vp.player.velocity.y.abs() > 2.2;
             vp.player.velocity += knockback;
             if knockback.y > 1.5 {
                 vp.player.grounded = false;
             }
             let absorb = (amount / 2).min(vp.armor);
             vp.armor -= absorb;
-            vp.hp = (vp.hp - (amount - absorb)).max(0);
+            let raw_hp = vp.hp - (amount - absorb);
+            vp.hp = raw_hp.max(0);
             vp.damage_flash = 0.45;
             if vp.hp <= 0 {
                 vp.alive = false;
                 vp.respawn_timer = self.config.respawn_delay;
                 vp.deaths += 1;
                 died = true;
+                overkill = raw_hp <= -20 || weapon_label.contains("Rocket") || weapon_label.contains("Railgun");
+                drop_pos = vp.player.center;
+                drop_weapon = vp.weapon;
                 victim_name = vp.name.clone();
             }
         } else {
             return;
         }
 
+        if died {
+            self.drop_carried_flag(victim_id);
+            self.backpacks.push(ArenaBackpackDrop {
+                position: drop_pos - Vec3::Y * 0.25,
+                weapon: drop_weapon,
+                ttl: 20.0,
+            });
+            if overkill {
+                self.push_event(NetEventKind::Gibs {
+                    pos: drop_pos.to_array(),
+                    count: 14,
+                });
+            }
+        }
+
         let attacker_name = attacker_id
             .and_then(|aid| self.players.get(&aid).map(|p| p.name.clone()));
 
+        let mut scored_team: Option<u8> = None;
+        let mut medal: Option<String> = None;
         if let Some(aid) = attacker_id {
             if aid != victim_id {
                 if let Some(ap) = self.players.get_mut(&aid) {
@@ -2449,6 +2730,32 @@ impl ArenaServer {
                     ap.hit_marker_crit = died;
                     if died {
                         ap.frags += 1;
+                        if ap.team == 1 || ap.team == 2 {
+                            scored_team = Some(ap.team);
+                        }
+                        ap.multi_kill = if ap.multi_kill_timer > 0.0 {
+                            ap.multi_kill + 1
+                        } else {
+                            1
+                        };
+                        ap.multi_kill_timer = 4.5;
+                        let is_revenge = ap.killed_by_id == Some(victim_id);
+                        if is_revenge {
+                            ap.killed_by_id = None;
+                        }
+                        medal = if victim_airborne {
+                            Some("W POWIETRZU! (Mid-Air)".to_string())
+                        } else if ap.multi_kill == 2 {
+                            Some("PODWÓJNE ZABÓJSTWO!".to_string())
+                        } else if ap.multi_kill == 3 {
+                            Some("POTRÓJNE ZABÓJSTWO!".to_string())
+                        } else if ap.multi_kill >= 4 {
+                            Some(format!("SZAŁ ZABIJANIA x{}!", ap.multi_kill))
+                        } else if is_revenge {
+                            Some("ZEMSTA!".to_string())
+                        } else {
+                            None
+                        };
                     }
                 }
             } else if died {
@@ -2461,6 +2768,11 @@ impl ArenaServer {
                 vp.frags = (vp.frags - 1).max(0);
             }
         }
+        if self.config.mode == MatchMode::TeamDeathmatch {
+            if let Some(t) = scored_team {
+                self.team_scores[(t - 1) as usize] += 1;
+            }
+        }
 
         if died {
             let killer_str = if attacker_id == Some(victim_id) {
@@ -2470,6 +2782,15 @@ impl ArenaServer {
             };
             if let Some(vp) = self.players.get_mut(&victim_id) {
                 vp.killed_by = killer_str.clone();
+                vp.killed_by_id = attacker_id.filter(|&aid| aid != victim_id);
+            }
+            if let Some(aid) = attacker_id {
+                if aid != victim_id {
+                    self.push_event(NetEventKind::FragScored {
+                        killer_id: aid,
+                        medal,
+                    });
+                }
             }
             self.push_event(NetEventKind::KillFeed {
                 killer: killer_str,
@@ -2521,9 +2842,50 @@ impl ArenaServer {
                     } else {
                         String::new()
                     },
+                    team: p.team,
+                    is_bot: p.is_bot,
                 }
             })
             .collect();
+
+        let backpacks: Vec<NetBackpackDrop> = self
+            .backpacks
+            .iter()
+            .map(|b| NetBackpackDrop {
+                position: b.position.to_array(),
+                weapon: weapon_index(b.weapon) as u8,
+            })
+            .collect();
+        let flags: Vec<NetFlagState> = self
+            .flags
+            .iter()
+            .map(|f| NetFlagState {
+                team: f.team,
+                position: f.pos.to_array(),
+                at_base: f.at_base,
+                carrier_id: f.carrier_id,
+            })
+            .collect();
+        let vote_options: Vec<MapVoteOption> = if self.match_state == MatchState::Intermission {
+            self.vote_candidates
+                .iter()
+                .enumerate()
+                .map(|(oi, (fname, mname))| {
+                    let votes = self
+                        .players
+                        .values()
+                        .filter(|p| !p.is_bot && p.my_vote == Some(oi as u8))
+                        .count();
+                    MapVoteOption {
+                        filename: fname.clone(),
+                        map_name: mname.clone(),
+                        votes,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let projs: Vec<NetProjectile> = self
             .projectiles
@@ -2554,6 +2916,9 @@ impl ArenaServer {
             })
             .collect();
         for sp in self.players.values() {
+            if sp.is_bot {
+                continue;
+            }
             let snap = ServerSnapshot {
                 tick: self.tick_counter,
                 ack_input_seq: sp.last_input.seq,
@@ -2597,6 +2962,9 @@ impl ArenaServer {
                     hit_marker_crit: sp.hit_marker_crit,
                     frags: sp.frags,
                     deaths: sp.deaths,
+                    team: sp.team,
+                    killed_by_id: sp.killed_by_id,
+                    my_vote: sp.my_vote,
                 },
                 players: remotes.clone(),
                 projectiles: projs.clone(),
@@ -2605,11 +2973,478 @@ impl ArenaServer {
                 enemies: enemies.clone(),
                 mover_progress: mover_progress.clone(),
                 mover_angles: mover_angles.clone(),
+                backpacks: backpacks.clone(),
+                flags: flags.clone(),
+                team_scores: self.team_scores,
+                vote_options: vote_options.clone(),
                 events: events.clone(),
             };
             packets.push((sp.addr, ServerMsg::Snapshot(Box::new(snap))));
         }
         packets
+    }
+
+    fn begin_intermission(&mut self, winner_label: String, winner_score: i32) {
+        self.match_state = MatchState::Intermission;
+        self.intermission_timer = 10.0;
+        for p in self.players.values_mut() {
+            p.my_vote = None;
+        }
+        let all_maps = self.list_maps();
+        let mut cands: Vec<(String, String)> = Vec::new();
+        for m in all_maps.iter().filter(|m| !m.active) {
+            if cands.len() < 3 {
+                cands.push((m.filename.clone(), m.level_name.clone()));
+            }
+        }
+        for m in all_maps {
+            if cands.len() >= 3 {
+                break;
+            }
+            if !cands.iter().any(|c| c.0 == m.filename) {
+                cands.push((m.filename, m.level_name));
+            }
+        }
+        self.vote_candidates = cands;
+
+        let rotate_next = self.current_round >= self.config.rounds_per_map;
+        let next_txt = if rotate_next {
+            "zmiana mapy za 10s (głosuj [1-3]!)".to_string()
+        } else {
+            format!(
+                "kolejna runda ({}/{}) za 10s",
+                self.current_round + 1,
+                self.config.rounds_per_map
+            )
+        };
+        let unit = if self.config.mode.is_team_based() { "pkt" } else { "fragów" };
+        let win_msg = format!("Koniec rundy! Wygrywa {winner_label} ({winner_score} {unit}) — {next_txt}");
+        self.push_event(NetEventKind::Announcement { text: win_msg.clone() });
+        self.log_line(win_msg);
+    }
+
+    fn advance_to_voted_or_next_map(&mut self) {
+        if !self.vote_candidates.is_empty() {
+            let mut counts = vec![0usize; self.vote_candidates.len()];
+            for p in self.players.values().filter(|p| !p.is_bot) {
+                if let Some(vi) = p.my_vote {
+                    if let Some(c) = counts.get_mut(vi as usize) {
+                        *c += 1;
+                    }
+                }
+            }
+            if let Some((best_i, &best_v)) = counts.iter().enumerate().max_by_key(|(_, &c)| c) {
+                if best_v > 0 {
+                    let target = self.vote_candidates[best_i].0.clone();
+                    let _ = self.switch_map(&target);
+                    return;
+                }
+            }
+        }
+        self.next_map();
+    }
+
+    fn drop_carried_flag(&mut self, carrier_pid: u32) {
+        let mut pending = Vec::new();
+        for flag in &mut self.flags {
+            if flag.carrier_id == Some(carrier_pid) {
+                flag.carrier_id = None;
+                flag.at_base = false;
+                flag.drop_timer = 25.0;
+                if let Some(sp) = self.players.get(&carrier_pid) {
+                    flag.pos = sp.player.center;
+                    let fname = if flag.team == 1 { "CZERWONĄ" } else { "NIEBIESKĄ" };
+                    pending.push(NetEventKind::FlagEvent {
+                        text: format!("{} upuścił {} flagę!", sp.name, fname),
+                        team: flag.team,
+                    });
+                }
+            }
+        }
+        for ev in pending {
+            self.push_event(ev);
+        }
+    }
+
+    fn step_ctf(&mut self, dt: f32) {
+        let mut events_out: Vec<NetEventKind> = Vec::new();
+        let mut score_for_team: Option<(u8, u32, String)> = None;
+
+        for fi in 0..self.flags.len() {
+            if let Some(cid) = self.flags[fi].carrier_id {
+                if let Some(cp) = self.players.get(&cid).filter(|p| p.alive) {
+                    self.flags[fi].pos = cp.player.center;
+                } else {
+                    self.flags[fi].carrier_id = None;
+                    self.flags[fi].at_base = false;
+                    self.flags[fi].drop_timer = 25.0;
+                }
+            } else if !self.flags[fi].at_base {
+                self.flags[fi].drop_timer -= dt;
+                if self.flags[fi].drop_timer <= 0.0 {
+                    self.flags[fi].pos = self.flags[fi].base_pos;
+                    self.flags[fi].at_base = true;
+                    let fname = if self.flags[fi].team == 1 { "CZERWONA" } else { "NIEBIESKA" };
+                    events_out.push(NetEventKind::FlagEvent {
+                        text: format!("Flaga {fname} wróciła do bazy!"),
+                        team: self.flags[fi].team,
+                    });
+                }
+            }
+        }
+
+        let live_players: Vec<(u32, String, u8, Vec3)> = self
+            .players
+            .values()
+            .filter(|p| p.alive && (p.team == 1 || p.team == 2))
+            .map(|p| (p.id, p.name.clone(), p.team, p.player.center))
+            .collect();
+
+        for (pid, pname, pteam, ppos) in live_players {
+            for fi in 0..self.flags.len() {
+                if self.flags[fi].carrier_id.is_some() {
+                    continue;
+                }
+                if self.flags[fi].pos.distance(ppos) >= 1.5 {
+                    continue;
+                }
+                if self.flags[fi].team != pteam {
+                    self.flags[fi].carrier_id = Some(pid);
+                    self.flags[fi].at_base = false;
+                    let fname = if self.flags[fi].team == 1 { "CZERWONĄ" } else { "NIEBIESKĄ" };
+                    events_out.push(NetEventKind::FlagEvent {
+                        text: format!("{pname} przejął {fname} flagę!"),
+                        team: pteam,
+                    });
+                } else if !self.flags[fi].at_base {
+                    self.flags[fi].pos = self.flags[fi].base_pos;
+                    self.flags[fi].at_base = true;
+                    let fname = if self.flags[fi].team == 1 { "CZERWONĄ" } else { "NIEBIESKĄ" };
+                    events_out.push(NetEventKind::FlagEvent {
+                        text: format!("{pname} odzyskał {fname} flagę!"),
+                        team: pteam,
+                    });
+                } else {
+                    for efi in 0..self.flags.len() {
+                        if efi != fi && self.flags[efi].carrier_id == Some(pid) {
+                            self.flags[efi].carrier_id = None;
+                            self.flags[efi].at_base = true;
+                            self.flags[efi].pos = self.flags[efi].base_pos;
+                            score_for_team = Some((pteam, pid, pname.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((t, pid, pname)) = score_for_team {
+            self.team_scores[(t - 1) as usize] += 5;
+            if let Some(sp) = self.players.get_mut(&pid) {
+                sp.frags += 5;
+            }
+            let tname = if t == 1 { "CZERWONI" } else { "NIEBIESCY" };
+            events_out.push(NetEventKind::FlagEvent {
+                text: format!("★ {pname} ZDOBYŁ FLAGĘ! (+5 pkt dla {tname})"),
+                team: t,
+            });
+            events_out.push(NetEventKind::FragScored {
+                killer_id: pid,
+                medal: Some("ZDOBYTA FLAGA! (+5)".to_string()),
+            });
+        }
+
+        for ev in events_out {
+            self.push_event(ev);
+        }
+    }
+
+    fn sync_bots(&mut self) {
+        let wanted_bots = self
+            .config
+            .bot_count
+            .min(self.config.max_players.saturating_sub(self.players.values().filter(|p| !p.is_bot).count()));
+        let cur_bots: Vec<u32> = self
+            .players
+            .values()
+            .filter(|p| p.is_bot)
+            .map(|p| p.id)
+            .collect();
+        if cur_bots.len() > wanted_bots {
+            for bid in cur_bots.into_iter().skip(wanted_bots) {
+                self.drop_carried_flag(bid);
+                self.players.remove(&bid);
+            }
+            return;
+        }
+        const BOT_NAMES: [&str; 11] = [
+            "Ranger_Bot",
+            "DoomGuy_Bot",
+            "Visor_Bot",
+            "Sarge_Bot",
+            "Crash_Bot",
+            "Mynx_Bot",
+            "Klesk_Bot",
+            "Bitter_Bot",
+            "Grunt_Bot",
+            "Orbb_Bot",
+            "Anarki_Bot",
+        ];
+        for k in cur_bots.len()..wanted_bots {
+            let pid = self.next_player_id;
+            self.next_player_id += 1;
+            let assigned_team = self.assign_team();
+            let color_idx = match assigned_team {
+                1 => 0,
+                2 => 1,
+                _ => ((k + 2) % PLAYER_COLORS.len()) as u8,
+            };
+            let dummy_addr = SocketAddr::new(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2)),
+                (50000 + (pid as u16) % 10000).max(1),
+            );
+            let bot = ServerPlayer {
+                id: pid,
+                addr: dummy_addr,
+                name: BOT_NAMES[k % BOT_NAMES.len()].to_string(),
+                color_idx,
+                player: Player::from_spawn(Vec3::ZERO),
+                hp: 100,
+                armor: 50,
+                alive: true,
+                respawn_timer: 0.0,
+                killed_by: String::new(),
+                killed_by_id: None,
+                team: assigned_team,
+                is_bot: true,
+                bot_think_timer: 0.0,
+                bot_strafe_dir: if k % 2 == 0 { 1.0 } else { -1.0 },
+                bot_target_pt: None,
+                multi_kill: 0,
+                multi_kill_timer: 0.0,
+                my_vote: None,
+                weapon: WeaponKind::Shotgun,
+                clips: [6, 30, 4, 5],
+                reserve: [30, 120, 16, 15],
+                fire_cooldown: 0.0,
+                reload_timer: 0.0,
+                reload_total: 0.0,
+                reload_weapon: WeaponKind::Shotgun,
+                unlocked_weapons: [true, false, false, false],
+                muzzle_flash: 0.0,
+                damage_flash: 0.0,
+                hit_marker_timer: 0.0,
+                hit_marker_crit: false,
+                dash_cooldown: 0.0,
+                dash_timer: 0.0,
+                quad_timer: 0.0,
+                haste_timer: 0.0,
+                keys: [false; 3],
+                jump_pad_cooldown: 0.0,
+                teleport_cooldown: 0.0,
+                lava_cooldown: 0.0,
+                frags: 0,
+                deaths: 0,
+                ping_ms: (12 + (k * 7) % 28) as u16,
+                yaw: 0.0,
+                pitch: 0.0,
+                model_hash: 0,
+                model_bytes: 0,
+                model_name: String::new(),
+                wanted_model_hash: 0,
+                model_retry_timer: 99.0,
+                last_input: ClientInputPacket {
+                    seq: 0,
+                    forward: 0.0,
+                    right: 0.0,
+                    jump_held: false,
+                    crouch_held: false,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    weapon: 0,
+                    firing: false,
+                    reload: false,
+                    dash: false,
+                    use_pressed: false,
+                },
+                prev_use_held: false,
+                last_heard_secs: self.server_time,
+            };
+            self.players.insert(pid, bot);
+            self.spawn_player_entity(pid);
+        }
+    }
+
+    fn step_bots(&mut self, dt: f32) {
+        let bot_ids: Vec<u32> = self
+            .players
+            .values()
+            .filter(|p| p.is_bot && p.alive)
+            .map(|p| p.id)
+            .collect();
+        if bot_ids.is_empty() {
+            return;
+        }
+        let team_based = self.config.mode.is_team_based();
+        let instagib = self.config.mode == MatchMode::Instagib;
+        let mut rng = self.rng_state;
+        let mut next_r = || -> f32 {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((rng >> 16) as f32) / 65536.0 - 0.5
+        };
+        let blocks = &self.level_blocks_static;
+        let targets_snap: Vec<(u32, u8, Vec3)> = self
+            .players
+            .values()
+            .filter(|p| p.alive)
+            .map(|p| (p.id, p.team, p.player.center))
+            .collect();
+        let enemy_targets: Vec<Vec3> = self
+            .enemies
+            .iter()
+            .filter(|e| e.is_targetable())
+            .map(|e| e.center())
+            .collect();
+        let active_pickups: Vec<Vec3> = self
+            .pickups
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.position)
+            .collect();
+        let spawns: Vec<Vec3> = self.spawn_points.iter().map(|s| s.0).collect();
+
+        for bid in bot_ids {
+            let (b_pos, b_eye, b_team, b_yaw, b_unlocked, b_clips, b_dash_cd, mut think_t, mut strafe, mut wp_opt) = {
+                let Some(bp) = self.players.get(&bid) else {
+                    continue;
+                };
+                (
+                    bp.player.center,
+                    bp.player.eye_position(),
+                    bp.team,
+                    bp.yaw,
+                    bp.unlocked_weapons,
+                    bp.clips,
+                    bp.dash_cooldown,
+                    bp.bot_think_timer - dt,
+                    bp.bot_strafe_dir,
+                    bp.bot_target_pt,
+                )
+            };
+
+            let mut best_enemy: Option<(Vec3, f32)> = None;
+            for &(tid, tteam, tpos) in &targets_snap {
+                if tid == bid || (team_based && b_team != 0 && b_team == tteam) {
+                    continue;
+                }
+                let d = b_eye.distance(tpos);
+                if d < 32.0 {
+                    let dir = (tpos - b_eye).normalize_or(Vec3::Z);
+                    if raycast_solid_blocks(b_eye, dir, d, blocks).is_none()
+                        && best_enemy.is_none_or(|(_, bd)| d < bd)
+                    {
+                        best_enemy = Some((tpos, d));
+                    }
+                }
+            }
+            if best_enemy.is_none() {
+                for &ep in &enemy_targets {
+                    let d = b_eye.distance(ep);
+                    if d < 24.0 {
+                        let dir = (ep - b_eye).normalize_or(Vec3::Z);
+                        if raycast_solid_blocks(b_eye, dir, d, blocks).is_none()
+                            && best_enemy.is_none_or(|(_, bd)| d < bd)
+                        {
+                            best_enemy = Some((ep, d));
+                        }
+                    }
+                }
+            }
+
+            if think_t <= 0.0 {
+                think_t = 0.65 + (next_r() + 0.5) * 0.5;
+                if next_r() > 0.1 {
+                    strafe = -strafe;
+                }
+                let mut goal = None;
+                if self.config.mode == MatchMode::CaptureTheFlag && b_team != 0 {
+                    let carrying = self.flags.iter().any(|f| f.carrier_id == Some(bid));
+                    if carrying {
+                        goal = self.flags.iter().find(|f| f.team == b_team).map(|f| f.base_pos);
+                    } else {
+                        goal = self.flags.iter().find(|f| f.team != b_team).map(|f| f.pos);
+                    }
+                }
+                if goal.is_none() && !active_pickups.is_empty() && wp_opt.is_none_or(|w| w.distance(b_pos) < 1.8) {
+                    let idx = (((next_r() + 0.5) * active_pickups.len() as f32) as usize)
+                        .min(active_pickups.len() - 1);
+                    goal = Some(active_pickups[idx]);
+                }
+                if goal.is_none() && !spawns.is_empty() && wp_opt.is_none_or(|w| w.distance(b_pos) < 1.8) {
+                    let idx = (((next_r() + 0.5) * spawns.len() as f32) as usize)
+                        .min(spawns.len() - 1);
+                    goal = Some(spawns[idx]);
+                }
+                if let Some(g) = goal {
+                    wp_opt = Some(g);
+                }
+            }
+
+            let weapon_choice: u8 = if instagib {
+                3
+            } else if b_unlocked[3] && b_clips[3] > 0 {
+                3
+            } else if b_unlocked[2] && b_clips[2] > 0 {
+                2
+            } else if b_unlocked[1] && b_clips[1] > 0 {
+                1
+            } else {
+                0
+            };
+
+            let jitter_x = next_r() * 0.14;
+            let (target_yaw, target_pitch, forward, right, firing) =
+                if let Some((tpos, dist)) = best_enemy {
+                    let to = tpos - b_eye;
+                    let flat_len = Vec3::new(to.x, 0.0, to.z).length().max(0.01);
+                    let tyaw = to.x.atan2(-to.z) + jitter_x * 0.35;
+                    let tpitch = (to.y / flat_len).atan().clamp(-0.9, 0.9);
+                    let fwd = if dist > 5.0 { 1.0 } else { 0.0 };
+                    let firing = dist < 28.0 && (b_yaw - tyaw).sin().abs() < 0.28;
+                    (tyaw, tpitch, fwd, strafe * 0.85, firing)
+                } else if let Some(wp) = wp_opt {
+                    let to = wp - b_pos;
+                    let tyaw = to.x.atan2(-to.z);
+                    (tyaw, 0.0, 1.0, strafe * 0.2, false)
+                } else {
+                    (b_yaw + dt * 1.2, 0.0, 0.7, strafe * 0.3, false)
+                };
+
+            let fwd_dir = Vec3::new(target_yaw.sin(), 0.0, -target_yaw.cos());
+            let wall_ahead = raycast_solid_blocks(b_pos, fwd_dir, 1.1, blocks).is_some();
+            let jump_held = wall_ahead || (best_enemy.is_some() && next_r() > 0.42);
+            let dash = best_enemy.is_some() && b_dash_cd <= 0.0 && next_r() > 0.45;
+
+            if let Some(bp) = self.players.get_mut(&bid) {
+                bp.bot_think_timer = think_t;
+                bp.bot_strafe_dir = strafe;
+                bp.bot_target_pt = wp_opt;
+                bp.last_input = ClientInputPacket {
+                    seq: bp.last_input.seq.wrapping_add(1),
+                    forward,
+                    right: if wall_ahead { strafe } else { right },
+                    jump_held,
+                    crouch_held: false,
+                    yaw: target_yaw,
+                    pitch: target_pitch,
+                    weapon: weapon_choice,
+                    firing,
+                    reload: b_clips[weapon_choice as usize] == 0,
+                    dash,
+                    use_pressed: false,
+                };
+            }
+        }
+        self.rng_state = rng;
     }
 }
 

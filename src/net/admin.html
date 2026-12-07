@@ -178,6 +178,8 @@
         <select id="cfgMode">
           <option value="Deathmatch">Deathmatch (DM)</option>
           <option value="Instagib">Instagib Rail</option>
+          <option value="TeamDeathmatch">Team Deathmatch (TDM)</option>
+          <option value="CaptureTheFlag">Capture The Flag (CTF)</option>
         </select>
       </div>
       <div>
@@ -203,6 +205,10 @@
       <div>
         <label class="lbl">Skala grawitacji (1.0 = normalna)</label>
         <input type="number" id="cfgGravity" step="0.05" min="0.25" max="2.5">
+      </div>
+      <div>
+        <label class="lbl">Boty arena (0-11)</label>
+        <input type="number" id="cfgBots" min="0" max="11">
       </div>
       <div>
         <label class="lbl">Hasło panelu admina (opcjonalne)</label>
@@ -385,6 +391,7 @@ async function refreshStatus() {
       document.getElementById('cfgAdminPass').value = data.config.admin_password;
       document.getElementById('cfgRotation').value = data.config.map_rotation.join(', ');
       document.getElementById('cfgRoundsPerMap').value = data.config.rounds_per_map ?? 1;
+      document.getElementById('cfgBots').value = data.config.bot_count ?? 0;
       document.getElementById('cfgAllowCustomModels').checked = !!data.config.allow_custom_models;
     }
   } catch (e) {
@@ -440,6 +447,7 @@ async function saveConfig() {
     active_map: document.getElementById('stMap').textContent.match(/\(([^)]+)\)$/)?.[1] || 'arena.json',
     map_rotation: rot,
     rounds_per_map: Number(document.getElementById('cfgRoundsPerMap').value) || 1,
+    bot_count: Number(document.getElementById('cfgBots').value) || 0,
     allow_custom_models: document.getElementById('cfgAllowCustomModels').checked
   };
   await apiAction('/api/config', body);

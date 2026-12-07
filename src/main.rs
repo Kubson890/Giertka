@@ -221,6 +221,10 @@ impl EngineApp {
                     || c.pickups
                         .iter()
                         .all(|p| !matches!(p.kind, level::PickupKind::WeaponNailgun))
+                    || c.pickups
+                        .iter()
+                        .any(|p| p.kind == level::PickupKind::Ammo)
+                    || c.player_spawns.is_empty()
                     || c.enemies.iter().all(|e| e.kind != level::EnemyKind::Titan))
                     && (c.name == "Crimson Citadel" || c.name == "Cytadela Rozpaczy"))
             {
@@ -238,6 +242,11 @@ impl EngineApp {
                         .pickups
                         .iter()
                         .all(|p| !matches!(p.kind, level::PickupKind::WeaponNailgun))
+                    || loaded
+                        .pickups
+                        .iter()
+                        .any(|p| p.kind == level::PickupKind::Ammo)
+                    || loaded.player_spawns.is_empty()
                     || loaded
                         .enemies
                         .iter()
@@ -572,8 +581,26 @@ impl EngineApp {
                 if ev.picked_up {
                     self.audio.play_pickup();
                 }
-                if ev.kill_scored {
+                if ev.picked_backpack {
+                    self.audio.play_backpack();
+                }
+                if ev.hit_enemy || ev.kill_scored {
                     self.audio.play_hit();
+                }
+                if ev.frag_scored {
+                    self.audio.play_frag();
+                }
+                if ev.gib_burst {
+                    self.audio.play_gib();
+                }
+                if ev.fish_alerted {
+                    self.audio.play_fish_alert();
+                }
+                if ev.fish_bit {
+                    self.audio.play_fish_bite();
+                }
+                if ev.fish_killed {
+                    self.audio.play_fish_death();
                 }
                 let step_count = (mp.world.player.bob_phase / std::f32::consts::PI).floor() as i32;
                 if step_count < self.last_step_count {
@@ -735,6 +762,21 @@ impl EngineApp {
             }
             if ev.enemy_killed {
                 self.audio.play_enemy_death();
+            }
+            if ev.fish_alerted {
+                self.audio.play_fish_alert();
+            }
+            if ev.fish_bit {
+                self.audio.play_fish_bite();
+            }
+            if ev.fish_killed {
+                self.audio.play_fish_death();
+            }
+            if ev.picked_backpack {
+                self.audio.play_backpack();
+            }
+            if ev.gib_burst {
+                self.audio.play_gib();
             }
             if ev.player_hurt {
                 self.audio.play_hurt();
@@ -1277,10 +1319,27 @@ impl EngineApp {
                     } else {
                         base_fov
                     };
+                    let cam_pos = w.player.eye_position() - Vec3::new(0.0, death_drop, 0.0);
+                    let (mut cam_yaw, mut cam_pitch) = (
+                        self.play_yaw,
+                        (self.play_pitch + shake_pitch).clamp(-1.54, 1.54),
+                    );
+                    if !mp.alive {
+                        if let Some(kid) = mp.killed_by_id {
+                            if let Some(kp) = mp.remote_players.iter().find(|p| p.id == kid) {
+                                let target = Vec3::from_array(kp.center) + Vec3::Y * 0.45;
+                                let to_k = target - cam_pos;
+                                if to_k.length_squared() > 0.05 {
+                                    cam_yaw = to_k.x.atan2(-to_k.z);
+                                    cam_pitch = (to_k.y / to_k.length()).asin().clamp(-1.45, 1.45);
+                                }
+                            }
+                        }
+                    }
                     Camera {
-                        position: w.player.eye_position() - Vec3::new(0.0, death_drop, 0.0),
-                        yaw: self.play_yaw,
-                        pitch: (self.play_pitch + shake_pitch).clamp(-1.54, 1.54),
+                        position: cam_pos,
+                        yaw: cam_yaw,
+                        pitch: cam_pitch,
                         roll,
                         fov_y_deg: fov,
                     }
@@ -2185,17 +2244,14 @@ fn draw_main_menu(
                                                 ui.end_row();
 
                                                 ui.label("Tryb gry:");
-                                                ui.horizontal(|ui| {
-                                                    ui.selectable_value(
-                                                        &mut host_cfg.mode,
-                                                        net::MatchMode::Deathmatch,
-                                                        net::MatchMode::Deathmatch.label(),
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut host_cfg.mode,
-                                                        net::MatchMode::Instagib,
-                                                        net::MatchMode::Instagib.label(),
-                                                    );
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for mode in net::MatchMode::ALL {
+                                                        ui.selectable_value(
+                                                            &mut host_cfg.mode,
+                                                            mode,
+                                                            mode.label(),
+                                                        );
+                                                    }
                                                 });
                                                 ui.end_row();
 
@@ -2210,6 +2266,13 @@ fn draw_main_menu(
                                                 ui.add(
                                                     egui::DragValue::new(&mut host_cfg.max_players)
                                                         .range(2..=16),
+                                                );
+                                                ui.end_row();
+
+                                                ui.label("Boty na arenie:");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut host_cfg.bot_count)
+                                                        .range(0..=11),
                                                 );
                                                 ui.end_row();
 
@@ -2650,6 +2713,12 @@ fn draw_mp_hud(
                             .size(22.0)
                             .strong(),
                     );
+                    if mp.killed_by_id.is_some() {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 205, 120),
+                            egui::RichText::new("● KILLCAM AKTYWNA").size(13.0).strong(),
+                        );
+                    }
                     ui.label(
                         egui::RichText::new(format!("Odrodzenie za {:.1}s...", mp.respawn_timer.max(0.0)))
                             .size(16.0),
@@ -2707,8 +2776,62 @@ fn draw_mp_hud(
                         ),
                     );
                     ui.small("LPM: Strzał | T: Czat | Tab: Tabela wyników | 1-4: Broń | R: Przeładuj | Shift/Q: Dash | Esc: Pauza");
+                    if mp.match_info.mode.is_team_based() {
+                        ui.horizontal(|ui| {
+                            let my_team_txt = if mp.local_team == 1 {
+                                "DRUŻYNA: CZERWONI"
+                            } else if mp.local_team == 2 {
+                                "DRUŻYNA: NIEBIESCY"
+                            } else {
+                                "OBSERWATOR"
+                            };
+                            let my_team_col = if mp.local_team == 1 {
+                                egui::Color32::from_rgb(255, 95, 95)
+                            } else {
+                                egui::Color32::from_rgb(95, 175, 255)
+                            };
+                            ui.colored_label(my_team_col, egui::RichText::new(my_team_txt).strong());
+                            ui.separator();
+                            ui.colored_label(
+                                egui::Color32::from_rgb(255, 105, 105),
+                                egui::RichText::new(format!("CZERWONI: {}", mp.team_scores[0])).strong(),
+                            );
+                            ui.label("vs");
+                            ui.colored_label(
+                                egui::Color32::from_rgb(105, 180, 255),
+                                egui::RichText::new(format!("NIEBIESCY: {}", mp.team_scores[1])).strong(),
+                            );
+                            for flag in &mp.flags {
+                                if let Some(cid) = flag.carrier_id {
+                                    let carrier_name = mp
+                                        .remote_players
+                                        .iter()
+                                        .find(|p| p.id == cid)
+                                        .map(|p| p.name.as_str())
+                                        .unwrap_or("Gracz");
+                                    let ft = if flag.team == 1 { "Czerwona" } else { "Niebieska" };
+                                    ui.separator();
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 225, 110),
+                                        format!("⚑ Flaga {ft}: {carrier_name}"),
+                                    );
+                                }
+                            }
+                        });
+                    }
                 });
         });
+
+    if let Some((medal, ttl)) = &mp.medal_banner {
+        let a = ((*ttl / 0.8).clamp(0.0, 1.0) * 255.0) as u8;
+        painter.text(
+            egui::pos2(center.x, 96.0),
+            egui::Align2::CENTER_CENTER,
+            format!("★ {medal} ★"),
+            egui::FontId::proportional(24.0),
+            egui::Color32::from_rgba_unmultiplied(255, 220, 85, a),
+        );
+    }
 
     // Top-right Kill Feed + Announcements
     if !mp.kill_feed.is_empty() || !game.hud_feed.is_empty() {
@@ -2971,6 +3094,24 @@ fn draw_mp_hud(
                                 if mp.match_info.allow_custom_models { "TAK" } else { "NIE" },
                                 ping_str
                             ));
+                            if mp.match_info.mode.is_team_based() {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 95, 95),
+                                        egui::RichText::new(format!("CZERWONI: {}", mp.team_scores[0]))
+                                            .size(16.0)
+                                            .strong(),
+                                    );
+                                    ui.label("  —  ");
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(95, 175, 255),
+                                        egui::RichText::new(format!("NIEBIESCY: {}", mp.team_scores[1]))
+                                            .size(16.0)
+                                            .strong(),
+                                    );
+                                });
+                            }
                         });
                         ui.add_space(10.0);
                         ui.separator();
@@ -2986,11 +3127,21 @@ fn draw_mp_hud(
                                 ui.strong("Status");
                                 ui.end_row();
                                 for rp in &sorted {
-                                    let rgb = net::player_color_rgb(rp.color_idx);
-                                    let tag = if rp.id == mp.player_id { " (Ty)" } else { "" };
+                                    let col = if mp.match_info.mode.is_team_based() {
+                                        if rp.team == 1 {
+                                            egui::Color32::from_rgb(255, 100, 100)
+                                        } else {
+                                            egui::Color32::from_rgb(100, 180, 255)
+                                        }
+                                    } else {
+                                        let rgb = net::player_color_rgb(rp.color_idx);
+                                        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                                    };
+                                    let self_tag = if rp.id == mp.player_id { " (Ty)" } else { "" };
+                                    let bot_tag = if rp.is_bot { " [BOT]" } else { "" };
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                                        format!("● {}{}", rp.name, tag),
+                                        col,
+                                        format!("● {}{}{}", rp.name, bot_tag, self_tag),
                                     );
                                     ui.strong(format!("{}", rp.frags));
                                     ui.label(format!("{}", rp.deaths));
@@ -2999,7 +3150,7 @@ fn draw_mp_hud(
                                     } else {
                                         rp.ping_ms
                                     };
-                                    let p_col = if p_val == 0 {
+                                    let p_col = if rp.is_bot || p_val == 0 {
                                         egui::Color32::from_rgb(150, 160, 175)
                                     } else if p_val <= 55 {
                                         egui::Color32::from_rgb(100, 235, 140)
@@ -3008,7 +3159,9 @@ fn draw_mp_hud(
                                     } else {
                                         egui::Color32::from_rgb(245, 95, 90)
                                     };
-                                    let p_txt = if p_val > 0 {
+                                    let p_txt = if rp.is_bot {
+                                        "BOT".to_string()
+                                    } else if p_val > 0 {
                                         format!("{p_val} ms")
                                     } else {
                                         "-".to_string()
@@ -3018,6 +3171,34 @@ fn draw_mp_hud(
                                     ui.end_row();
                                 }
                             });
+                        if mp.match_state == net::MatchState::Intermission && !mp.vote_options.is_empty() {
+                            ui.add_space(12.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            ui.vertical_centered(|ui| {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(245, 205, 105),
+                                    egui::RichText::new("GŁOSOWANIE NA NASTĘPNĄ MAPĘ ([1–3] lub kliknij):").strong(),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for (vi, opt) in mp.vote_options.iter().enumerate() {
+                                        let picked = mp.my_vote == Some(vi as u8);
+                                        let lbl = format!("[{}] {} ({} gł.)", vi + 1, opt.map_name, opt.votes);
+                                        let btn = egui::Button::new(
+                                            egui::RichText::new(lbl).color(if picked {
+                                                egui::Color32::from_rgb(95, 245, 145)
+                                            } else {
+                                                egui::Color32::from_rgb(235, 240, 250)
+                                            }),
+                                        );
+                                        if ui.add_sized([165.0, 30.0], btn).clicked() {
+                                            mp.send_vote_map(vi as u8);
+                                        }
+                                    }
+                                });
+                            });
+                        }
                     });
             });
     }
@@ -3450,6 +3631,16 @@ fn draw_play_hud(
             banner_text,
             egui::FontId::proportional(28.0),
             egui::Color32::from_rgb(125, 225, 255),
+        );
+    }
+    if let Some((medal, ttl)) = &game.medal_banner {
+        let a = ((*ttl / 0.8).clamp(0.0, 1.0) * 255.0) as u8;
+        painter.text(
+            egui::pos2(center.x, 126.0),
+            egui::Align2::CENTER_CENTER,
+            format!("★ {medal} ★"),
+            egui::FontId::proportional(23.0),
+            egui::Color32::from_rgba_unmultiplied(255, 220, 85, a),
         );
     }
 
@@ -4117,7 +4308,11 @@ impl ApplicationHandler for EngineApp {
                                     self.game.weapon = w;
                                     self.game.reload_timer = 0.0;
                                 } else if let Some(mp) = &mut self.mp_client {
-                                    if mp.match_info.mode != net::MatchMode::Instagib
+                                    if mp.match_state == net::MatchState::Intermission
+                                        && !mp.vote_options.is_empty()
+                                    {
+                                        mp.send_vote_map(0);
+                                    } else if mp.match_info.mode != net::MatchMode::Instagib
                                         && mp.world.unlocked_weapons[w.index()]
                                         && mp.world.weapon != w
                                     {
@@ -4140,7 +4335,11 @@ impl ApplicationHandler for EngineApp {
                                     self.game.weapon = w;
                                     self.game.reload_timer = 0.0;
                                 } else if let Some(mp) = &mut self.mp_client {
-                                    if mp.match_info.mode != net::MatchMode::Instagib
+                                    if mp.match_state == net::MatchState::Intermission
+                                        && mp.vote_options.len() > 1
+                                    {
+                                        mp.send_vote_map(1);
+                                    } else if mp.match_info.mode != net::MatchMode::Instagib
                                         && mp.world.unlocked_weapons[w.index()]
                                         && mp.world.weapon != w
                                     {
@@ -4163,7 +4362,11 @@ impl ApplicationHandler for EngineApp {
                                     self.game.weapon = w;
                                     self.game.reload_timer = 0.0;
                                 } else if let Some(mp) = &mut self.mp_client {
-                                    if mp.match_info.mode != net::MatchMode::Instagib
+                                    if mp.match_state == net::MatchState::Intermission
+                                        && mp.vote_options.len() > 2
+                                    {
+                                        mp.send_vote_map(2);
+                                    } else if mp.match_info.mode != net::MatchMode::Instagib
                                         && mp.world.unlocked_weapons[w.index()]
                                         && mp.world.weapon != w
                                     {

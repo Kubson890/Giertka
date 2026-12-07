@@ -9,16 +9,29 @@ use crate::level::Level;
 pub enum MatchMode {
     Deathmatch,
     Instagib,
+    TeamDeathmatch,
+    CaptureTheFlag,
 }
 
 impl MatchMode {
-    pub const ALL: [MatchMode; 2] = [MatchMode::Deathmatch, MatchMode::Instagib];
+    pub const ALL: [MatchMode; 4] = [
+        MatchMode::Deathmatch,
+        MatchMode::Instagib,
+        MatchMode::TeamDeathmatch,
+        MatchMode::CaptureTheFlag,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             MatchMode::Deathmatch => "Deathmatch (DM)",
             MatchMode::Instagib => "Instagib Rail",
+            MatchMode::TeamDeathmatch => "Team Deathmatch (TDM)",
+            MatchMode::CaptureTheFlag => "Capture The Flag (CTF)",
         }
+    }
+
+    pub fn is_team_based(self) -> bool {
+        matches!(self, MatchMode::TeamDeathmatch | MatchMode::CaptureTheFlag)
     }
 }
 
@@ -37,6 +50,7 @@ pub struct ServerConfig {
     pub active_map: String,
     pub map_rotation: Vec<String>,
     pub rounds_per_map: u32,
+    pub bot_count: usize,
     pub allow_custom_models: bool,
     pub admin_password: String,
 }
@@ -56,6 +70,7 @@ impl Default for ServerConfig {
             active_map: "arena.json".to_string(),
             map_rotation: vec!["arena.json".to_string(), "citadel.json".to_string()],
             rounds_per_map: 1,
+            bot_count: 0,
             allow_custom_models: true,
             admin_password: String::new(),
         }
@@ -74,6 +89,7 @@ impl ServerConfig {
         self.pickup_respawn_secs = self.pickup_respawn_secs.clamp(3.0, 120.0);
         self.gravity_scale = self.gravity_scale.clamp(0.25, 2.5);
         self.rounds_per_map = self.rounds_per_map.clamp(1, 50);
+        self.bot_count = self.bot_count.min(self.max_players.saturating_sub(1)).min(11);
         if self.active_map.trim().is_empty() {
             self.active_map = "arena.json".to_string();
         }

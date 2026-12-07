@@ -160,6 +160,7 @@ impl EditorTool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectedEntity {
+    PlayerSpawn(usize),
     Light(usize),
     Enemy(usize),
     Pickup(usize),
@@ -218,6 +219,8 @@ pub struct EditorState {
     pub new_jump_pad_radius: f32,
     pub new_teleporter_target: [f32; 3],
     pub new_teleporter_yaw: f32,
+    pub new_spawn_add_extra: bool,
+    pub new_spawn_team: u8,
 
     pub gen_stairs_steps: usize,
     pub gen_stairs_width: f32,
@@ -288,6 +291,8 @@ impl Default for EditorState {
             new_jump_pad_radius: 1.15,
             new_teleporter_target: [0.0, 0.2, 0.0],
             new_teleporter_yaw: 0.0,
+            new_spawn_add_extra: true,
+            new_spawn_team: 0,
             gen_stairs_steps: 6,
             gen_stairs_width: 3.0,
             gen_stairs_height: 3.0,
@@ -790,6 +795,7 @@ impl EditorState {
 
     pub fn selected_entity_label(sel: SelectedEntity) -> &'static str {
         match sel {
+            SelectedEntity::PlayerSpawn(_) => "Spawn gracza (MP)",
             SelectedEntity::Light(_) => "Światło",
             SelectedEntity::Enemy(_) => "Przeciwnik",
             SelectedEntity::Pickup(_) => "Przedmiot",
@@ -881,6 +887,14 @@ impl EditorState {
                 c + Vec3::new(r, 1.9, r),
             );
         }
+        for (i, sp) in level.player_spawns.iter().enumerate() {
+            let p = Vec3::from_array(sp.position);
+            check_box(
+                SelectedEntity::PlayerSpawn(i),
+                p + Vec3::new(-0.38, 0.0, -0.38),
+                p + Vec3::new(0.38, 1.8, 0.38),
+            );
+        }
         for (i, l) in level.lights.iter().enumerate() {
             let c = Vec3::from_array(l.position);
             check_box(
@@ -900,6 +914,9 @@ impl EditorState {
         self.push_undo(level);
         let label = Self::selected_entity_label(sel);
         match sel {
+            SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => {
+                level.player_spawns.remove(i);
+            }
             SelectedEntity::Light(i) if i < level.lights.len() => {
                 level.lights.remove(i);
             }
@@ -1002,6 +1019,10 @@ impl EditorState {
         if let Some(sel_ent) = self.selected_entity {
             self.push_undo(level);
             match sel_ent {
+                SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => {
+                    let p = &mut level.player_spawns[i].position;
+                    p[0] += dx; p[1] += dy; p[2] += dz;
+                }
                 SelectedEntity::Light(i) if i < level.lights.len() => {
                     let p = &mut level.lights[i].position;
                     p[0] += dx; p[1] += dy; p[2] += dz;
@@ -1268,6 +1289,7 @@ impl EditorState {
         }
         if let Some(ent) = self.selected_entity {
             return match ent {
+                SelectedEntity::PlayerSpawn(i) => level.player_spawns.get(i).map(|s| Vec3::from_array(s.position) + Vec3::Y * 0.9),
                 SelectedEntity::Light(i) => level.lights.get(i).map(|l| Vec3::from_array(l.position)),
                 SelectedEntity::Enemy(i) => level.enemies.get(i).map(|e| Vec3::from_array(e.position) + Vec3::Y * 0.9),
                 SelectedEntity::Pickup(i) => level.pickups.get(i).map(|p| Vec3::from_array(p.position)),
@@ -1332,6 +1354,7 @@ impl EditorState {
                 if let Some(hit) = raycast_blocks(pt + Vec3::Y * 0.2, Vec3::NEG_Y, 80.0, &level.blocks) {
                     self.push_undo(level);
                     match ent {
+                        SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => level.player_spawns[i].position[1] = hit.point.y + 0.05,
                         SelectedEntity::Enemy(i) if i < level.enemies.len() => level.enemies[i].position[1] = hit.point.y + 0.02,
                         SelectedEntity::Pickup(i) if i < level.pickups.len() => level.pickups[i].position[1] = hit.point.y + 0.45,
                         SelectedEntity::JumpPad(i) if i < level.jump_pads.len() => level.jump_pads[i].position[1] = hit.point.y + 0.02,
@@ -1483,11 +1506,29 @@ impl EditorState {
                     return;
                 };
                 self.push_undo(level);
-                level.player_spawn = pos.to_array();
-                self.status_msg = format!(
-                    "Ustawiono spawn: ({:.1}, {:.1}, {:.1})",
-                    pos.x, pos.y, pos.z
-                );
+                if self.new_spawn_add_extra {
+                    let id = level.alloc_id();
+                    level.player_spawns.push(crate::level::PlayerSpawnPoint {
+                        id,
+                        position: pos.to_array(),
+                        yaw: level.player_yaw,
+                        team: self.new_spawn_team,
+                    });
+                    self.selected_entity = Some(SelectedEntity::PlayerSpawn(level.player_spawns.len() - 1));
+                    self.status_msg = format!(
+                        "Dodano spawn MP #{}: ({:.1}, {:.1}, {:.1})",
+                        level.player_spawns.len() + 1,
+                        pos.x,
+                        pos.y,
+                        pos.z
+                    );
+                } else {
+                    level.player_spawn = pos.to_array();
+                    self.status_msg = format!(
+                        "Ustawiono główny spawn: ({:.1}, {:.1}, {:.1})",
+                        pos.x, pos.y, pos.z
+                    );
+                }
             }
             EditorTool::PlaceMover => {
                 if let Some((min, max)) = self.preview_place_bounds(level) {
@@ -1962,6 +2003,7 @@ impl EditorState {
 
     pub fn entity_pos_pair(level: &Level, ent: SelectedEntity) -> Option<([f32; 3], [f32; 3])> {
         match ent {
+            SelectedEntity::PlayerSpawn(i) => level.player_spawns.get(i).map(|s| (s.position, [0.0; 3])),
             SelectedEntity::Exit(i) => level.exits.get(i).map(|e| (e.min, e.max)),
             SelectedEntity::Mover(i) => level.movers.get(i).map(|m| (m.min, m.max)),
             SelectedEntity::JumpPad(i) => level.jump_pads.get(i).map(|p| (p.position, [0.0; 3])),
@@ -2038,6 +2080,7 @@ impl EditorState {
             *p = [oa[0] + dx, oa[1] + dy, oa[2] + dz];
         };
         match drag.entity {
+            SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => apply_pt(&mut level.player_spawns[i].position),
             SelectedEntity::Exit(i) if i < level.exits.len() => {
                 level.exits[i].min = [oa[0] + dx, oa[1] + dy, oa[2] + dz];
                 level.exits[i].max = [ob[0] + dx, ob[1] + dy, ob[2] + dz];
@@ -2427,7 +2470,7 @@ impl EditorState {
             }
         }
 
-        // Player spawn AABB preview
+        // Player spawn AABB preview (primary + additional MP spawns)
         let sp = Vec3::from_array(level.player_spawn);
         push_wire_box(
             &mut lines,
@@ -2444,6 +2487,48 @@ impl EditorState {
             position: (sp + Vec3::new(0.0, 1.4, 0.0) + fwd * 1.1).to_array(),
             color: [0.2, 0.95, 0.3, 1.0],
         });
+        for (idx_s, extra) in level.player_spawns.iter().enumerate() {
+            let ep = Vec3::from_array(extra.position);
+            let col = if self.selected_entity == Some(SelectedEntity::PlayerSpawn(idx_s)) {
+                [1.0, 1.0, 0.2, 1.0]
+            } else {
+                match extra.team {
+                    1 => [0.95, 0.3, 0.3, 0.95],
+                    2 => [0.3, 0.6, 1.0, 0.95],
+                    _ => [0.2, 0.9, 0.75, 0.9],
+                }
+            };
+            push_wire_box(
+                &mut lines,
+                ep + Vec3::new(-0.35, 0.0, -0.35),
+                ep + Vec3::new(0.35, 1.8, 0.35),
+                col,
+            );
+            let efwd = Vec3::new(extra.yaw.sin(), 0.0, -extra.yaw.cos());
+            lines.push(LineVertex {
+                position: (ep + Vec3::new(0.0, 1.4, 0.0)).to_array(),
+                color: col,
+            });
+            lines.push(LineVertex {
+                position: (ep + Vec3::new(0.0, 1.4, 0.0) + efwd * 1.1).to_array(),
+                color: col,
+            });
+        }
+        for flag in &level.flags {
+            let fp = Vec3::from_array(flag.position);
+            let col = if flag.team == 1 {
+                [1.0, 0.22, 0.22, 1.0]
+            } else {
+                [0.25, 0.58, 1.0, 1.0]
+            };
+            push_wire_box(
+                &mut lines,
+                fp + Vec3::new(-0.4, 0.0, -0.4),
+                fp + Vec3::new(0.4, 2.2, 0.4),
+                col,
+            );
+            push_cross_marker(&mut lines, fp + Vec3::new(0.0, 1.9, 0.0), 0.55, [1.0, 0.95, 0.4, 1.0]);
+        }
 
         // Light markers
         for (idx, light) in level.lights.iter().enumerate() {
@@ -2555,7 +2640,10 @@ impl EditorState {
                         );
                     }
                 }
-                SelectedEntity::Light(_) | SelectedEntity::JumpPad(_) | SelectedEntity::Teleporter(_) => {}
+                SelectedEntity::PlayerSpawn(_)
+                | SelectedEntity::Light(_)
+                | SelectedEntity::JumpPad(_)
+                | SelectedEntity::Teleporter(_) => {}
             }
         }
 
@@ -2623,6 +2711,28 @@ impl EditorState {
         if let Some(sel_ent) = self.selected_entity {
             ui.heading(format!("◆ {}", Self::selected_entity_label(sel_ent)));
             match sel_ent {
+                SelectedEntity::PlayerSpawn(i) if i < level.player_spawns.len() => {
+                    let s = &mut level.player_spawns[i];
+                    ui.label("Pozycja:");
+                    ui.horizontal(|ui| {
+                        for a in 0..3 {
+                            ui.add(egui::DragValue::new(&mut s.position[a]).speed(0.25));
+                        }
+                    });
+                    let mut deg = s.yaw.to_degrees().rem_euclid(360.0);
+                    if ui
+                        .add(egui::Slider::new(&mut deg, 0.0..=360.0).suffix("°").text("Obrót Y"))
+                        .changed()
+                    {
+                        s.yaw = deg.to_radians();
+                    }
+                    ui.label("Drużyna (TDM/CTF):");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut s.team, 0, "Dowolny");
+                        ui.selectable_value(&mut s.team, 1, "Czerwoni");
+                        ui.selectable_value(&mut s.team, 2, "Niebiescy");
+                    });
+                }
                 SelectedEntity::Light(i) if i < level.lights.len() => {
                     let l = &mut level.lights[i];
                     ui.label("Pozycja:");
@@ -3898,6 +4008,73 @@ impl EditorState {
                             egui::Slider::new(&mut self.new_teleporter_yaw, -std::f32::consts::PI..=std::f32::consts::PI)
                                 .text("Kierunek po skoku"),
                         );
+                    } else if self.tool == EditorTool::SetSpawn {
+                        ui.heading("Spawn gracza & Flagi CTF");
+                        ui.radio_value(
+                            &mut self.new_spawn_add_extra,
+                            true,
+                            "Dodaj kolejny spawn MP (+)",
+                        );
+                        ui.radio_value(
+                            &mut self.new_spawn_add_extra,
+                            false,
+                            "Przesuń główny spawn (#1)",
+                        );
+                        if self.new_spawn_add_extra {
+                            ui.label("Drużyna nowego spawnu:");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.new_spawn_team, 0, "Dowolna");
+                                ui.selectable_value(&mut self.new_spawn_team, 1, "Czerwoni");
+                                ui.selectable_value(&mut self.new_spawn_team, 2, "Niebiescy");
+                            });
+                        }
+                        ui.label(format!(
+                            "Spawny na mapie: {} (1 główny + {} dod.)",
+                            level.player_spawns.len() + 1,
+                            level.player_spawns.len()
+                        ));
+                        ui.separator();
+                        ui.strong(format!("Flagi CTF na mapie ({}):", level.flags.len()));
+                        ui.horizontal(|ui| {
+                            if ui.button("+ Flaga Czerwona").clicked() {
+                                self.push_undo(level);
+                                let id = level.alloc_id();
+                                let pos = camera_3d.position + camera_3d.forward_flat() * 2.5;
+                                level.flags.retain(|f| f.team != 1);
+                                level.flags.push(crate::level::FlagSpawn {
+                                    id,
+                                    team: 1,
+                                    position: [pos.x, self.grid_y + 0.05, pos.z],
+                                });
+                            }
+                            if ui.button("+ Flaga Niebieska").clicked() {
+                                self.push_undo(level);
+                                let id = level.alloc_id();
+                                let pos = camera_3d.position + camera_3d.forward_flat() * 2.5;
+                                level.flags.retain(|f| f.team != 2);
+                                level.flags.push(crate::level::FlagSpawn {
+                                    id,
+                                    team: 2,
+                                    position: [pos.x, self.grid_y + 0.05, pos.z],
+                                });
+                            }
+                        });
+                        let mut del_flag: Option<usize> = None;
+                        for (fi, f) in level.flags.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(if f.team == 1 { "⚑ Red" } else { "⚑ Blue" });
+                                for a in 0..3 {
+                                    ui.add(egui::DragValue::new(&mut f.position[a]).speed(0.2));
+                                }
+                                if ui.small_button("×").clicked() {
+                                    del_flag = Some(fi);
+                                }
+                            });
+                        }
+                        if let Some(fi) = del_flag {
+                            self.push_undo(level);
+                            level.flags.remove(fi);
+                        }
                     } else if self.tool == EditorTool::PlaceDestructible {
                         ui.heading("Nowa Skrzynka / Beczka");
                         for dk in DestructibleKind::ALL {
@@ -3997,19 +4174,53 @@ impl EditorState {
                         .id_salt("roblox_exp_tree_scroll")
                         .max_height(tree_max_h)
                         .show(ui, |ui| {
-                        // World & Spawn
-                        egui::CollapsingHeader::new("◎ Świat i Spawn")
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                ui.label(format!("◆ {}", level.name));
+                        // World & Spawn(s)
+                        let mut del_spawn: Option<usize> = None;
+                        egui::CollapsingHeader::new(format!(
+                            "◎ Świat i Spawny ({})",
+                            level.player_spawns.len() + 1
+                        ))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.label(format!("◆ {}", level.name));
+                            ui.horizontal(|ui| {
+                                ui.label("▶ Spawn #1 (Główny)");
+                                if ui.small_button("⊕").clicked() {
+                                    self.tool = EditorTool::SetSpawn;
+                                    self.new_spawn_add_extra = false;
+                                    self.topdown.center_xz =
+                                        [level.player_spawn[0], level.player_spawn[2]];
+                                }
+                            });
+                            for (i, _sp) in level.player_spawns.iter().enumerate() {
+                                let label = format!("▶ Spawn #{} (MP)", i + 2);
+                                if !matches_q(&label) {
+                                    continue;
+                                }
+                                let is_sel =
+                                    self.selected_entity == Some(SelectedEntity::PlayerSpawn(i));
                                 ui.horizontal(|ui| {
-                                    ui.label("▶ Spawn gracza");
+                                    if ui.selectable_label(is_sel, &label).clicked() {
+                                        self.selected_entity = Some(SelectedEntity::PlayerSpawn(i));
+                                        self.selected_block = None;
+                                        self.tool = EditorTool::SelectEdit;
+                                    }
                                     if ui.small_button("⊕").clicked() {
-                                        self.tool = EditorTool::SetSpawn;
-                                        self.topdown.center_xz = [level.player_spawn[0], level.player_spawn[2]];
+                                        self.selected_entity = Some(SelectedEntity::PlayerSpawn(i));
+                                        self.selected_block = None;
+                                        self.pending_focus = true;
+                                    }
+                                    if ui.small_button("×").clicked() {
+                                        del_spawn = Some(i);
                                     }
                                 });
-                            });
+                            }
+                        });
+                        if let Some(i) = del_spawn {
+                            self.push_undo(level);
+                            level.player_spawns.remove(i);
+                            self.selected_entity = None;
+                        }
 
                         // Blocks / Geometry (with multi-select checkboxes + merge bar)
                         let mut del_block: Option<u64> = None;
@@ -4327,9 +4538,13 @@ impl EditorState {
                                             PickupKind::Health | PickupKind::HealthSmall | PickupKind::MegaHealth => "+",
                                             PickupKind::Armor => "◆",
                                             PickupKind::Ammo
+                                            | PickupKind::AmmoShellsSmall
                                             | PickupKind::AmmoShells
+                                            | PickupKind::AmmoNailsSmall
                                             | PickupKind::AmmoNails
+                                            | PickupKind::AmmoRocketsSmall
                                             | PickupKind::AmmoRockets
+                                            | PickupKind::AmmoCellsSmall
                                             | PickupKind::AmmoCells => "■",
                                             PickupKind::WeaponShotgun
                                             | PickupKind::WeaponNailgun
@@ -4338,6 +4553,7 @@ impl EditorState {
                                             PickupKind::KeyRed | PickupKind::KeyBlue | PickupKind::KeyGold => "★",
                                             PickupKind::QuadDamage => "❖",
                                             PickupKind::Haste => "⚡",
+                                            PickupKind::Backpack => "🎒",
                                         };
                                         let label = format!("{icon} {}", p.kind.label());
                                         if !matches_q(&label) {

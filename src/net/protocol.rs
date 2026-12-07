@@ -181,6 +181,9 @@ pub enum ClientMsg {
     Chat {
         text: String,
     },
+    VoteMap {
+        option_idx: u8,
+    },
     Disconnect,
 }
 
@@ -211,6 +214,12 @@ pub struct LocalPlayerNetState {
     pub hit_marker_crit: bool,
     pub frags: i32,
     pub deaths: i32,
+    #[serde(default)]
+    pub team: u8,
+    #[serde(default)]
+    pub killed_by_id: Option<u32>,
+    #[serde(default)]
+    pub my_vote: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +247,31 @@ pub struct RemotePlayerState {
     pub model_bytes: usize,
     #[serde(default)]
     pub model_name: String,
+    #[serde(default)]
+    pub team: u8,
+    #[serde(default)]
+    pub is_bot: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetBackpackDrop {
+    pub position: [f32; 3],
+    pub weapon: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetFlagState {
+    pub team: u8, // 1 = Red, 2 = Blue
+    pub position: [f32; 3],
+    pub at_base: bool,
+    pub carrier_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MapVoteOption {
+    pub filename: String,
+    pub map_name: String,
+    pub votes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +331,24 @@ pub enum NetEventKind {
     Teleport {
         player_id: u32,
     },
+    Gibs {
+        pos: [f32; 3],
+        count: u8,
+    },
+    FragScored {
+        killer_id: u32,
+        medal: Option<String>,
+    },
+    PickedBackpack {
+        player_id: u32,
+    },
+    FishEvent {
+        kind: u8, // 0 = alert, 1 = bite, 2 = death
+    },
+    FlagEvent {
+        text: String,
+        team: u8,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +385,14 @@ pub struct ServerSnapshot {
     pub enemies: Vec<NetEnemyState>,
     pub mover_progress: Vec<f32>,
     pub mover_angles: Vec<f32>,
+    #[serde(default)]
+    pub backpacks: Vec<NetBackpackDrop>,
+    #[serde(default)]
+    pub flags: Vec<NetFlagState>,
+    #[serde(default)]
+    pub team_scores: [i32; 2],
+    #[serde(default)]
+    pub vote_options: Vec<MapVoteOption>,
     pub events: Vec<NetEvent>,
 }
 

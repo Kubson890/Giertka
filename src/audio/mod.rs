@@ -59,6 +59,12 @@ pub struct AudioEngine {
     powerup_clips: Vec<SoundClip>,
     splash_clips: Vec<SoundClip>,
     secret_clips: Vec<SoundClip>,
+    fish_alert_clips: Vec<SoundClip>,
+    fish_bite_clips: Vec<SoundClip>,
+    fish_death_clips: Vec<SoundClip>,
+    backpack_clips: Vec<SoundClip>,
+    gib_clips: Vec<SoundClip>,
+    frag_clips: Vec<SoundClip>,
 }
 
 impl AudioEngine {
@@ -222,6 +228,25 @@ impl AudioEngine {
                 synth_splash,
             ),
             secret_clips: pick(&[("id1", "sound/misc/secret.wav")], synth_secret),
+            fish_alert_clips: pick(&[("id1", "sound/fish/idle.wav")], synth_enemy_alert),
+            fish_bite_clips: pick(&[("id1", "sound/fish/bite.wav")], synth_hit),
+            fish_death_clips: pick(&[("id1", "sound/fish/death.wav")], synth_enemy_death),
+            backpack_clips: pick(&[("id1", "sound/items/itembk2.wav")], synth_pickup),
+            gib_clips: pick(
+                &[
+                    ("id1", "sound/player/gib.wav"),
+                    ("id1", "sound/player/udeath.wav"),
+                    ("id1", "sound/zombie/z_gib.wav"),
+                ],
+                synth_explosion,
+            ),
+            frag_clips: pick(
+                &[
+                    ("id1", "sound/misc/talk.wav"),
+                    ("id1", "sound/player/axhit2.wav"),
+                ],
+                synth_hit,
+            ),
         };
 
         log::info!(
@@ -345,6 +370,30 @@ impl AudioEngine {
 
     pub fn play_secret(&self) {
         self.play_variant(&self.secret_clips, 0.44);
+    }
+
+    pub fn play_fish_alert(&self) {
+        self.play_variant(&self.fish_alert_clips, 0.42);
+    }
+
+    pub fn play_fish_bite(&self) {
+        self.play_variant(&self.fish_bite_clips, 0.46);
+    }
+
+    pub fn play_fish_death(&self) {
+        self.play_variant(&self.fish_death_clips, 0.46);
+    }
+
+    pub fn play_backpack(&self) {
+        self.play_variant(&self.backpack_clips, 0.44);
+    }
+
+    pub fn play_gib(&self) {
+        self.play_variant(&self.gib_clips, 0.48);
+    }
+
+    pub fn play_frag(&self) {
+        self.play_variant(&self.frag_clips, 0.45);
     }
 }
 
@@ -1086,7 +1135,7 @@ mod tests {
     #[test]
     fn loads_quake_sound_bulb_pack_into_all_audio_slots() {
         let engine = AudioEngine::with_backend(None, None, Path::new(SOUNDS_DIR));
-        let all_slots: [(&str, &[SoundClip]); 23] = [
+        let all_slots: [(&str, &[SoundClip]); 29] = [
             ("step", &engine.step_clips),
             ("jump", &engine.jump_clips),
             ("land_soft", &engine.land_soft_clips),
@@ -1102,6 +1151,12 @@ mod tests {
             ("explosion", &engine.explosion_clips),
             ("enemy_alert", &engine.enemy_alert_clips),
             ("enemy_death", &engine.enemy_death_clips),
+            ("fish_alert", &engine.fish_alert_clips),
+            ("fish_bite", &engine.fish_bite_clips),
+            ("fish_death", &engine.fish_death_clips),
+            ("backpack", &engine.backpack_clips),
+            ("gib", &engine.gib_clips),
+            ("frag", &engine.frag_clips),
             ("portal", &engine.portal_clips),
             ("jump_pad", &engine.jump_pad_clips),
             ("reload", &engine.reload_clips),

@@ -422,6 +422,11 @@ pub struct GameTickEvents {
     pub hit_enemy: bool,
     pub enemy_alerted: bool,
     pub enemy_killed: bool,
+    pub fish_alerted: bool,
+    pub fish_bit: bool,
+    pub fish_killed: bool,
+    pub picked_backpack: bool,
+    pub gib_burst: bool,
     pub player_hurt: bool,
     pub door_moved: bool,
     pub picked_up: bool,
@@ -480,6 +485,7 @@ pub struct GameWorld {
     pub total_secrets: u32,
     pub near_button_prompt: bool,
     pub hud_feed: Vec<(String, f32)>,
+    pub medal_banner: Option<(String, f32)>,
     pub flashlight_on: bool,
     pub flashlight_beam_pos: Vec3,
 
@@ -642,6 +648,7 @@ impl GameWorld {
             total_secrets,
             near_button_prompt: false,
             hud_feed: Vec::new(),
+            medal_banner: None,
             flashlight_on: false,
             flashlight_beam_pos: spawn_pos + Vec3::new(0.0, 1.4, -4.0),
             movers,
@@ -716,22 +723,25 @@ impl GameWorld {
             }
         }
         // Subtle gentle glow around nearby active pickups
-        let mut pickup_glows: Vec<(f32, &PickupRuntime)> = self
+        for (pk_idx, pk) in self
             .pickups
             .iter()
-            .filter(|pk| pk.active)
-            .map(|pk| (pk.position.distance_squared(self.player.center), pk))
-            .filter(|(d2, _)| *d2 < 144.0)
-            .collect();
-        pickup_glows.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, pk) in pickup_glows.into_iter().take(3) {
-            let color = match pk.kind {
+            .enumerate()
+            .filter(|(_, pk)| pk.active && pk.position.distance_squared(self.player.center) < 144.0)
+            .take(3)
+        {
+            let eff_kind = pk.kind.resolved_ammo_kind(pk_idx).unwrap_or(pk.kind);
+            let color = match eff_kind {
                 PickupKind::Health | PickupKind::HealthSmall => [1.0, 0.36, 0.32],
                 PickupKind::MegaHealth => [1.0, 0.85, 0.25],
                 PickupKind::Armor => [0.32, 0.75, 1.0],
-                PickupKind::Ammo | PickupKind::AmmoShells | PickupKind::AmmoNails => [1.0, 0.84, 0.34],
-                PickupKind::AmmoRockets => [1.0, 0.45, 0.22],
-                PickupKind::AmmoCells => [0.35, 0.88, 1.0],
+                PickupKind::Ammo | PickupKind::AmmoShells | PickupKind::AmmoShellsSmall => {
+                    [1.0, 0.80, 0.30]
+                }
+                PickupKind::AmmoNails | PickupKind::AmmoNailsSmall => [0.95, 0.68, 0.24],
+                PickupKind::AmmoRockets | PickupKind::AmmoRocketsSmall => [1.0, 0.42, 0.18],
+                PickupKind::AmmoCells | PickupKind::AmmoCellsSmall => [0.32, 0.88, 1.0],
+                PickupKind::Backpack => [1.0, 0.78, 0.22],
                 PickupKind::WeaponShotgun => [1.0, 0.72, 0.30],
                 PickupKind::WeaponNailgun => [0.95, 0.80, 0.32],
                 PickupKind::WeaponRocketLauncher => [1.0, 0.42, 0.20],
@@ -1039,6 +1049,12 @@ impl GameWorld {
                 self.hud_feed.remove(hi);
             } else {
                 hi += 1;
+            }
+        }
+        if let Some((_, ttl)) = &mut self.medal_banner {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                self.medal_banner = None;
             }
         }
 
@@ -1587,12 +1603,18 @@ impl GameWorld {
                         self.explode_at(hit_pt, dmg as f32, &mut events);
                         if self.kills > killed_before {
                             events.enemy_killed = true;
+                            events.gib_burst = true;
                         }
                     }
                     ProjectileKind::Nail => {
                         if let Some(ei) = hit_enemy_idx {
+                            let is_fish = self.enemies[ei].kind == EnemyKind::Fish;
                             if self.damage_enemy(ei, dmg, dir) {
-                                events.enemy_killed = true;
+                                if is_fish {
+                                    events.fish_killed = true;
+                                } else {
+                                    events.enemy_killed = true;
+                                }
                             }
                             events.hit_enemy = true;
                             self.hit_marker_timer = 0.15;
@@ -1679,7 +1701,11 @@ impl GameWorld {
                 }
             } else if has_los {
                 if enemy.ai_state == EnemyAiState::Patrol {
-                    events.enemy_alerted = true;
+                    if enemy.kind == EnemyKind::Fish {
+                        events.fish_alerted = true;
+                    } else {
+                        events.enemy_alerted = true;
+                    }
                 }
                 enemy.ai_state = EnemyAiState::Chase;
             }
@@ -1902,6 +1928,7 @@ impl GameWorld {
                             if dist_to_player < 1.85 && enemy.attack_cooldown <= 0.0 {
                                 enemy.attack_cooldown = 0.78;
                                 melee_damage += 14;
+                                events.fish_bit = true;
                                 if let Some(ltex) = enemy.in_liquid_tex {
                                     let surf_pt = Vec3::new(
                                         enemy.position.x,
@@ -2071,12 +2098,13 @@ impl GameWorld {
             }
         }
         let mut pickup_msgs: Vec<&'static str> = Vec::new();
-        for p in &mut self.pickups {
+        for (pick_idx, p) in self.pickups.iter_mut().enumerate() {
             if !p.active {
                 continue;
             }
             if p.position.distance(self.player.center) < 1.35 {
-                let (consumed, is_powerup, is_key) = match p.kind {
+                let eff_kind = p.kind.resolved_ammo_kind(pick_idx).unwrap_or(p.kind);
+                let (consumed, is_powerup, is_key) = match eff_kind {
                     PickupKind::Health if self.hp < self.max_hp => {
                         self.hp = (self.hp + 25).min(self.max_hp);
                         pickup_msgs.push("Apteczka (+25 HP)");
@@ -2097,32 +2125,53 @@ impl GameWorld {
                         pickup_msgs.push("Pancerz (+25 AP)");
                         (true, false, false)
                     }
-                    PickupKind::Ammo => {
+                    PickupKind::AmmoShellsSmall => {
                         self.ammo_shells += 8;
-                        self.ammo_nails += 25;
-                        self.ammo_rockets += 4;
-                        self.ammo_cells += 4;
-                        pickup_msgs.push("Amunicja (+8/+25/+4/+4)");
+                        pickup_msgs.push("Amunicja Shotgun (+8)");
                         (true, false, false)
                     }
                     PickupKind::AmmoShells => {
                         self.ammo_shells += 16;
-                        pickup_msgs.push("Naboje Shell (+16)");
+                        pickup_msgs.push("Amunicja Shotgun (+16)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoNailsSmall => {
+                        self.ammo_nails += 20;
+                        pickup_msgs.push("Amunicja Nailgun (+20)");
                         (true, false, false)
                     }
                     PickupKind::AmmoNails => {
                         self.ammo_nails += 40;
-                        pickup_msgs.push("Gwoździe Nail (+40)");
+                        pickup_msgs.push("Amunicja Nailgun (+40)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoRocketsSmall => {
+                        self.ammo_rockets += 3;
+                        pickup_msgs.push("Amunicja Rocket (+3)");
                         (true, false, false)
                     }
                     PickupKind::AmmoRockets => {
                         self.ammo_rockets += 6;
-                        pickup_msgs.push("Rakiety (+6)");
+                        pickup_msgs.push("Amunicja Rocket (+6)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoCellsSmall => {
+                        self.ammo_cells += 4;
+                        pickup_msgs.push("Amunicja Railgun (+4)");
                         (true, false, false)
                     }
                     PickupKind::AmmoCells => {
                         self.ammo_cells += 8;
-                        pickup_msgs.push("Ogniwa Cell (+8)");
+                        pickup_msgs.push("Amunicja Railgun (+8)");
+                        (true, false, false)
+                    }
+                    PickupKind::Backpack => {
+                        self.ammo_shells += 8;
+                        self.ammo_nails += 25;
+                        self.ammo_rockets += 4;
+                        self.ammo_cells += 4;
+                        pickup_msgs.push("Plecak z amunicją! (+8/+25/+4/+4)");
+                        events.picked_backpack = true;
                         (true, false, false)
                     }
                     PickupKind::WeaponShotgun => {
@@ -2202,7 +2251,11 @@ impl GameWorld {
                 if consumed {
                     p.active = false;
                     p.respawn_timer = if is_key { 0.0 } else { 14.0 };
-                    events.picked_up = true;
+                    if p.kind == PickupKind::Backpack {
+                        events.picked_backpack = true;
+                    } else {
+                        events.picked_up = true;
+                    }
                     if is_powerup {
                         events.picked_powerup = true;
                     }
@@ -2427,7 +2480,9 @@ impl GameWorld {
                 let falloff = 1.0 - (d / radius);
                 let dmg = (max_dmg * falloff).round().max(1.0) as i32;
                 let dir = (c - pos).normalize_or(Vec3::Y);
-                self.damage_enemy(ei, dmg, dir);
+                if self.damage_enemy(ei, dmg, dir) && self.enemies[ei].kind == EnemyKind::Fish {
+                    events.fish_killed = true;
+                }
                 events.hit_enemy = true;
                 self.hit_marker_timer = 0.18;
                 self.hit_marker_crit = false;
@@ -2482,7 +2537,12 @@ impl GameWorld {
                 DestructibleKind::Crate => {
                     self.spawn_burst(center, 12, 5.2, TextureKind::WoodPlanks as u32);
                     let drop_kind = if self.crates_broken % 2 == 1 {
-                        PickupKind::Ammo
+                        [
+                            PickupKind::AmmoShellsSmall,
+                            PickupKind::AmmoNailsSmall,
+                            PickupKind::AmmoRocketsSmall,
+                            PickupKind::AmmoCellsSmall,
+                        ][(self.crates_broken as usize / 2) % 4]
                     } else {
                         PickupKind::Health
                     };
@@ -2567,8 +2627,16 @@ impl GameWorld {
             let hit_pt = origin + dir * best_t;
             let is_crit = hit_pt.y >= self.enemies[idx].render_pos().y + self.enemies[idx].half_extents().y * 1.35;
             let final_dmg = if is_crit { (damage as f32 * 1.35).round() as i32 } else { damage };
+            let is_fish = self.enemies[idx].kind == EnemyKind::Fish;
             if self.damage_enemy(idx, final_dmg, dir) {
-                events.enemy_killed = true;
+                if is_fish {
+                    events.fish_killed = true;
+                } else {
+                    events.enemy_killed = true;
+                }
+                if self.enemies[idx].hp <= -20 {
+                    events.gib_burst = true;
+                }
             }
             self.hit_marker_timer = 0.17;
             self.hit_marker_crit = is_crit;
@@ -2635,8 +2703,14 @@ impl GameWorld {
         }
         for (ei, hit_pt, is_crit) in enemy_hits {
             let final_dmg = if is_crit { (damage as f32 * 1.35).round() as i32 } else { damage };
+            let is_fish = self.enemies[ei].kind == EnemyKind::Fish;
             if self.damage_enemy(ei, final_dmg, dir) {
-                events.enemy_killed = true;
+                if is_fish {
+                    events.fish_killed = true;
+                } else {
+                    events.enemy_killed = true;
+                }
+                events.gib_burst = true;
             }
             pierced_enemies += 1;
             any_crit |= is_crit;
@@ -2683,6 +2757,8 @@ impl GameWorld {
         enemy.knockback += Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero() * 3.8;
         if enemy.hp <= 0 {
             let klabel = enemy.kind.label();
+            let ekind = enemy.kind;
+            let overkill = enemy.hp <= -20;
             enemy.alive = false;
             self.kills += 1;
             self.kill_streak += 1;
@@ -2691,12 +2767,38 @@ impl GameWorld {
             let burst_pos = enemy.center();
             self.push_feed(format!("Pokonano: {klabel}"));
             match streak {
-                2 => self.push_feed("★ PODWÓJNE ZABÓJSTWO!"),
-                3 => self.push_feed("⚡ POTRÓJNE ZABÓJSTWO!"),
-                n if n >= 4 => self.push_feed(format!("★ SZAŁ ZABIJANIA x{n}!")),
+                2 => {
+                    self.push_feed("★ PODWÓJNE ZABÓJSTWO!");
+                    self.medal_banner = Some(("★ PODWÓJNE ZABÓJSTWO!".to_string(), 2.6));
+                }
+                3 => {
+                    self.push_feed("⚡ POTRÓJNE ZABÓJSTWO!");
+                    self.medal_banner = Some(("⚡ POTRÓJNE ZABÓJSTWO!".to_string(), 2.8));
+                }
+                n if n >= 4 => {
+                    let msg = format!("★ SZAŁ ZABIJANIA x{n}!");
+                    self.push_feed(msg.clone());
+                    self.medal_banner = Some((msg, 3.0));
+                }
                 _ => {}
             }
-            self.spawn_burst(burst_pos, 14, 5.5, TextureKind::BloodBrick as u32);
+            if overkill {
+                self.spawn_burst(burst_pos, 16, 7.5, TextureKind::BloodBrick as u32);
+                self.spawn_burst(burst_pos + Vec3::Y * 0.2, 8, 6.2, TextureKind::BoneWall as u32);
+            } else {
+                self.spawn_burst(burst_pos, 14, 5.5, TextureKind::BloodBrick as u32);
+            }
+            if matches!(
+                ekind,
+                EnemyKind::Ogre | EnemyKind::Shambler | EnemyKind::Enforcer | EnemyKind::Cyborg | EnemyKind::Titan
+            ) {
+                self.pickups.push(PickupRuntime {
+                    kind: PickupKind::Backpack,
+                    position: Vec3::new(burst_pos.x, burst_pos.y - 0.15, burst_pos.z),
+                    active: true,
+                    respawn_timer: 0.0,
+                });
+            }
             true
         } else {
             false
@@ -3396,13 +3498,19 @@ impl GameWorld {
             let p = pick.position + Vec3::new(0.0, bob - 0.18, 0.0);
             let spin = self.elapsed * 2.1 + pick.position.x * 0.5;
             let pulse = 0.88 + 0.12 * (self.elapsed * 4.2 + pick.position.z).sin();
-            let aura_tex = match pick.kind {
+            let eff_kind = pick.kind.resolved_ammo_kind(pick_idx).unwrap_or(pick.kind);
+            let aura_tex = match eff_kind {
                 PickupKind::Health | PickupKind::HealthSmall => TextureKind::CrimsonPortal as u32,
                 PickupKind::MegaHealth => TextureKind::GoldRune as u32,
                 PickupKind::Armor => TextureKind::PlasmaCore as u32,
-                PickupKind::Ammo | PickupKind::AmmoShells | PickupKind::AmmoNails => TextureKind::ButtonPadAmber as u32,
-                PickupKind::AmmoRockets => TextureKind::Lava as u32,
-                PickupKind::AmmoCells => TextureKind::PlasmaCore as u32,
+                PickupKind::Ammo
+                | PickupKind::AmmoShells
+                | PickupKind::AmmoShellsSmall
+                | PickupKind::AmmoNails
+                | PickupKind::AmmoNailsSmall => TextureKind::ButtonPadAmber as u32,
+                PickupKind::AmmoRockets | PickupKind::AmmoRocketsSmall => TextureKind::Lava as u32,
+                PickupKind::AmmoCells | PickupKind::AmmoCellsSmall => TextureKind::PlasmaCore as u32,
+                PickupKind::Backpack => TextureKind::GoldRune as u32,
                 PickupKind::WeaponShotgun => TextureKind::BrassTrim as u32,
                 PickupKind::WeaponNailgun => TextureKind::ButtonPadAmber as u32,
                 PickupKind::WeaponRocketLauncher => TextureKind::Lava as u32,
@@ -3491,25 +3599,46 @@ impl GameWorld {
                     push_rotated_box(&mut verts, &mut idx, p, spin, [-0.09, 0.20, -0.18], [0.09, 0.36, -0.13], core, core, core);
                     push_rotated_box(&mut verts, &mut idx, p, spin, [-0.09, 0.20, 0.13], [0.09, 0.36, 0.18], core, core, core);
                 }
+                PickupKind::Backpack => {
+                    #[cfg(feature = "client")]
+                    let rendered = crate::level::quake_assets::push_item_model_mesh(
+                        &mut verts,
+                        &mut idx,
+                        crate::level::quake_assets::ItemModelKind::Backpack,
+                        p,
+                        spin,
+                    );
+                    #[cfg(not(feature = "client"))]
+                    let rendered = false;
+                    if !rendered {
+                        let leather = TextureKind::WoodPlanks as u32;
+                        let strap = TextureKind::BrassTrim as u32;
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.24, 0.0, -0.18], [0.24, 0.48, 0.18], leather, leather, strap);
+                    }
+                }
                 PickupKind::Ammo
+                | PickupKind::AmmoShellsSmall
                 | PickupKind::AmmoShells
+                | PickupKind::AmmoNailsSmall
                 | PickupKind::AmmoNails
+                | PickupKind::AmmoRocketsSmall
                 | PickupKind::AmmoRockets
+                | PickupKind::AmmoCellsSmall
                 | PickupKind::AmmoCells => {
                     #[cfg(feature = "client")]
                     let rendered = {
                         use crate::level::quake_assets::ItemModelKind;
-                        let im_kind = match pick.kind {
+                        let eff_kind = pick.kind.resolved_ammo_kind(pick_idx).unwrap_or(PickupKind::AmmoShellsSmall);
+                        let im_kind = match eff_kind {
+                            PickupKind::AmmoShellsSmall => ItemModelKind::SmallShell,
                             PickupKind::AmmoShells => ItemModelKind::LargeShell,
+                            PickupKind::AmmoNailsSmall => ItemModelKind::SmallNail,
                             PickupKind::AmmoNails => ItemModelKind::LargeNail,
+                            PickupKind::AmmoRocketsSmall => ItemModelKind::SmallRocket,
                             PickupKind::AmmoRockets => ItemModelKind::LargeRocket,
+                            PickupKind::AmmoCellsSmall => ItemModelKind::SmallCell,
                             PickupKind::AmmoCells => ItemModelKind::LargeCell,
-                            _ => [
-                                ItemModelKind::SmallShell,
-                                ItemModelKind::SmallNail,
-                                ItemModelKind::SmallRocket,
-                                ItemModelKind::SmallCell,
-                            ][pick_idx % 4],
+                            _ => ItemModelKind::SmallShell,
                         };
                         crate::level::quake_assets::push_item_model_mesh(&mut verts, &mut idx, im_kind, p, spin)
                     };
@@ -5320,7 +5449,7 @@ mod tests {
         let (v, i) = world.build_dynamic_mesh(&lvl);
         assert!(!v.is_empty() && !i.is_empty());
 
-        // Verify new ammo and megahealth pickups apply expected bonuses
+        // Verify new ammo and megahealth pickups grant only their weapon's ammo
         world.hp = 80;
         let shells0 = world.ammo_shells;
         let nails0 = world.ammo_nails;
@@ -5335,5 +5464,74 @@ mod tests {
         assert_eq!(world.ammo_nails, nails0 + 40);
         assert_eq!(world.ammo_rockets, rockets0 + 6);
         assert_eq!(world.ammo_cells, cells0 + 8);
+
+        // Verify small per-weapon ammo crates and isolated single-weapon ammo grant
+        let mut ammo_lvl = Level::empty("per_weapon_ammo");
+        ammo_lvl.add_block([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 0, 0);
+        for (i, k) in [
+            PickupKind::AmmoShellsSmall,
+            PickupKind::AmmoNailsSmall,
+            PickupKind::AmmoRocketsSmall,
+            PickupKind::AmmoCellsSmall,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pid = ammo_lvl.alloc_id();
+            ammo_lvl.pickups.push(PickupSpawn {
+                id: pid,
+                position: [i as f32 * 3.0, 0.5, 0.0],
+                kind: k,
+            });
+        }
+        let mut aw = GameWorld::from_level(&ammo_lvl, Vec3::new(-6.0, 0.5, 0.0));
+        let (s0, n0, r0, c0) = (aw.ammo_shells, aw.ammo_nails, aw.ammo_rockets, aw.ammo_cells);
+        aw.player.center = Vec3::new(0.0, 0.9, 0.0);
+        aw.step(&ammo_lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        assert_eq!((aw.ammo_shells, aw.ammo_nails, aw.ammo_rockets, aw.ammo_cells), (s0 + 8, n0, r0, c0));
+        aw.player.center = Vec3::new(3.0, 0.9, 0.0);
+        aw.step(&ammo_lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        assert_eq!((aw.ammo_shells, aw.ammo_nails, aw.ammo_rockets, aw.ammo_cells), (s0 + 8, n0 + 20, r0, c0));
+        aw.player.center = Vec3::new(6.0, 0.9, 0.0);
+        aw.step(&ammo_lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        assert_eq!((aw.ammo_shells, aw.ammo_nails, aw.ammo_rockets, aw.ammo_cells), (s0 + 8, n0 + 20, r0 + 3, c0));
+        aw.player.center = Vec3::new(9.0, 0.9, 0.0);
+        aw.step(&ammo_lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        assert_eq!((aw.ammo_shells, aw.ammo_nails, aw.ammo_rockets, aw.ammo_cells), (s0 + 8, n0 + 20, r0 + 3, c0 + 4));
+    }
+
+    #[test]
+    fn backpack_pickup_and_overkill_gibs_work() {
+        let mut lvl = Level::empty("backpack_gibs_test");
+        lvl.add_block([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 0, 0);
+        let pid = lvl.alloc_id();
+        lvl.pickups.push(PickupSpawn {
+            id: pid,
+            position: [0.0, 0.5, 0.0],
+            kind: PickupKind::Backpack,
+        });
+        let eid = lvl.alloc_id();
+        lvl.enemies.push(EnemySpawn {
+            id: eid,
+            position: [0.0, 0.0, -4.0],
+            yaw: 0.0,
+            kind: EnemyKind::Grunt,
+        });
+
+        let mut world = GameWorld::from_level(&lvl, Vec3::new(0.0, 0.0, 0.0));
+        let (s0, n0, r0, c0) = (world.ammo_shells, world.ammo_nails, world.ammo_rockets, world.ammo_cells);
+        let ev_bp = world.step(&lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        assert!(ev_bp.picked_backpack);
+        assert_eq!(world.ammo_shells, s0 + 8);
+        assert_eq!(world.ammo_nails, n0 + 25);
+        assert_eq!(world.ammo_rockets, r0 + 4);
+        assert_eq!(world.ammo_cells, c0 + 4);
+
+        // Switch to Railgun and overkill Grunt -> emits gibs
+        world.weapon = WeaponKind::Railgun;
+        let ev_kill = world.step(&lvl, PlayerInput::default(), -0.1, true, false, 1.0 / 60.0);
+        assert!(ev_kill.enemy_killed);
+        assert!(ev_kill.gib_burst);
+        assert!(!world.enemies[0].alive);
     }
 }

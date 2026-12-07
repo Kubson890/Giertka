@@ -712,11 +712,17 @@ pub enum PickupKind {
     HealthSmall,
     MegaHealth,
     Armor,
+    /// Przestarzały wariant ze starszych plików mapy `.json` — w grze zamieniany deterministycznie na amunicję jednej broni.
     Ammo,
+    AmmoShellsSmall,
     AmmoShells,
+    AmmoNailsSmall,
     AmmoNails,
+    AmmoRocketsSmall,
     AmmoRockets,
+    AmmoCellsSmall,
     AmmoCells,
+    Backpack,
     WeaponShotgun,
     WeaponNailgun,
     WeaponRocketLauncher,
@@ -729,15 +735,19 @@ pub enum PickupKind {
 }
 
 impl PickupKind {
-    pub const ALL: [PickupKind; 18] = [
+    pub const ALL: [PickupKind; 22] = [
         PickupKind::Health,
         PickupKind::HealthSmall,
         PickupKind::MegaHealth,
         PickupKind::Armor,
-        PickupKind::Ammo,
+        PickupKind::Backpack,
+        PickupKind::AmmoShellsSmall,
         PickupKind::AmmoShells,
+        PickupKind::AmmoNailsSmall,
         PickupKind::AmmoNails,
+        PickupKind::AmmoRocketsSmall,
         PickupKind::AmmoRockets,
+        PickupKind::AmmoCellsSmall,
         PickupKind::AmmoCells,
         PickupKind::WeaponShotgun,
         PickupKind::WeaponNailgun,
@@ -750,17 +760,45 @@ impl PickupKind {
         PickupKind::Haste,
     ];
 
+    /// Zwraca konkretny typ amunicji jednej broni (stary `PickupKind::Ammo` rozdziela się deterministycznie wg slotu).
+    pub fn resolved_ammo_kind(self, slot_idx: usize) -> Option<PickupKind> {
+        match self {
+            PickupKind::AmmoShellsSmall
+            | PickupKind::AmmoShells
+            | PickupKind::AmmoNailsSmall
+            | PickupKind::AmmoNails
+            | PickupKind::AmmoRocketsSmall
+            | PickupKind::AmmoRockets
+            | PickupKind::AmmoCellsSmall
+            | PickupKind::AmmoCells => Some(self),
+            PickupKind::Ammo => Some(
+                [
+                    PickupKind::AmmoShellsSmall,
+                    PickupKind::AmmoNailsSmall,
+                    PickupKind::AmmoRocketsSmall,
+                    PickupKind::AmmoCellsSmall,
+                ][slot_idx % 4],
+            ),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             PickupKind::Health => "Apteczka (+25 HP)",
             PickupKind::HealthSmall => "Mała apteczka (+10 HP)",
             PickupKind::MegaHealth => "Mega Apteczka (+100 HP)",
             PickupKind::Armor => "Pancerz (+25 AP)",
-            PickupKind::Ammo => "Amunicja (Uniwersalna)",
-            PickupKind::AmmoShells => "Amunicja: Naboje Shell (+16)",
-            PickupKind::AmmoNails => "Amunicja: Gwoździe Nail (+40)",
-            PickupKind::AmmoRockets => "Amunicja: Rakiety (+6)",
-            PickupKind::AmmoCells => "Amunicja: Ogniwa Cell (+8)",
+            PickupKind::Ammo => "Amunicja (Starszy format)",
+            PickupKind::AmmoShellsSmall => "Amunicja: Shotgun mała (+8)",
+            PickupKind::AmmoShells => "Amunicja: Shotgun duża (+16)",
+            PickupKind::AmmoNailsSmall => "Amunicja: Nailgun mała (+20)",
+            PickupKind::AmmoNails => "Amunicja: Nailgun duża (+40)",
+            PickupKind::AmmoRocketsSmall => "Amunicja: Rocket mała (+3)",
+            PickupKind::AmmoRockets => "Amunicja: Rocket duża (+6)",
+            PickupKind::AmmoCellsSmall => "Amunicja: Railgun mała (+4)",
+            PickupKind::AmmoCells => "Amunicja: Railgun duża (+8)",
+            PickupKind::Backpack => "Plecak z amunicją",
             PickupKind::WeaponShotgun => "Broń: Shotgun",
             PickupKind::WeaponNailgun => "Broń: Nailgun",
             PickupKind::WeaponRocketLauncher => "Broń: Rocket Launcher",
@@ -944,10 +982,31 @@ fn default_time_hour() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerSpawnPoint {
+    pub id: u64,
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default)]
+    pub team: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlagSpawn {
+    pub id: u64,
+    pub team: u8, // 1 = Red, 2 = Blue
+    pub position: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Level {
     pub name: String,
     pub player_spawn: [f32; 3],
     pub player_yaw: f32,
+    #[serde(default)]
+    pub player_spawns: Vec<PlayerSpawnPoint>,
+    #[serde(default)]
+    pub flags: Vec<FlagSpawn>,
     #[serde(default = "default_time_hour")]
     pub time_hour: f32,
     pub blocks: Vec<Block>,
@@ -977,6 +1036,8 @@ impl Level {
             name: name.into(),
             player_spawn: [0.0, 1.0, 0.0],
             player_yaw: 0.0,
+            player_spawns: Vec::new(),
+            flags: Vec::new(),
             time_hour: default_time_hour(),
             blocks: Vec::new(),
             lights: Vec::new(),
@@ -1110,6 +1171,23 @@ impl Level {
         let mut lvl = Self::empty("Quake Test Arena");
         lvl.player_spawn = [0.0, 0.5, 8.0];
         lvl.player_yaw = 0.0;
+        for (pos, yaw, team) in [
+            ([10.5, 0.5, -10.5], 0.78, 2),
+            ([-10.5, 0.5, -10.5], -0.78, 2),
+            ([11.0, 0.5, 11.0], 0.65, 1),
+        ] {
+            let sid = lvl.alloc_id();
+            lvl.player_spawns.push(PlayerSpawnPoint {
+                id: sid,
+                position: pos,
+                yaw,
+                team,
+            });
+        }
+        for (team, pos) in [(1_u8, [0.0, 0.5, 11.5]), (2_u8, [0.0, 2.95, -11.0])] {
+            let fid = lvl.alloc_id();
+            lvl.flags.push(FlagSpawn { id: fid, team, position: pos });
+        }
 
         let brick = TextureKind::StoneBrick as u32;
         let dark = TextureKind::DarkStone as u32;
@@ -1313,7 +1391,22 @@ impl Level {
             PickupSpawn {
                 id: p1,
                 position: [-8.0, 0.4, 2.0],
-                kind: PickupKind::Ammo,
+                kind: PickupKind::AmmoShells,
+            },
+            PickupSpawn {
+                id: lvl.alloc_id(),
+                position: [-8.0, 0.4, -1.2],
+                kind: PickupKind::AmmoNailsSmall,
+            },
+            PickupSpawn {
+                id: lvl.alloc_id(),
+                position: [8.0, 2.45, 1.2],
+                kind: PickupKind::AmmoRocketsSmall,
+            },
+            PickupSpawn {
+                id: lvl.alloc_id(),
+                position: [-12.2, 4.1, -1.5],
+                kind: PickupKind::AmmoCellsSmall,
             },
             PickupSpawn {
                 id: p2,
@@ -1435,6 +1528,23 @@ impl Level {
         let mut lvl = Self::empty("Crimson Citadel");
         lvl.player_spawn = [0.0, 0.5, 13.0];
         lvl.player_yaw = 0.0;
+        for (pos, yaw, team) in [
+            ([-13.5, 3.6, -15.5], -2.35, 2),
+            ([13.5, 3.6, -15.5], 2.35, 2),
+            ([-9.0, 0.5, 13.0], -0.45, 1),
+        ] {
+            let sid = lvl.alloc_id();
+            lvl.player_spawns.push(PlayerSpawnPoint {
+                id: sid,
+                position: pos,
+                yaw,
+                team,
+            });
+        }
+        for (team, pos) in [(1_u8, [0.0, 0.5, 15.2]), (2_u8, [0.0, 3.95, -12.5])] {
+            let fid = lvl.alloc_id();
+            lvl.flags.push(FlagSpawn { id: fid, team, position: pos });
+        }
 
         let brick = TextureKind::BloodBrick as u32;
         let moss = TextureKind::MossStone as u32;
@@ -1602,17 +1712,19 @@ impl Level {
 
         // Pickups (including weapon spawners, Red Keycard & Quad Damage)
         for (pos, kind) in [
-            ([0.0, 0.7, 9.0], PickupKind::Ammo),
+            ([0.0, 0.7, 9.0], PickupKind::AmmoShells),
             ([-13.5, 3.9, -15.0], PickupKind::Armor),
             ([13.5, 3.9, -15.0], PickupKind::Health),
-            ([0.0, 3.9, -12.0], PickupKind::Ammo),
+            ([0.0, 3.9, -12.0], PickupKind::AmmoCells),
             ([-3.5, 0.45, 4.0], PickupKind::WeaponNailgun),
+            ([-3.5, 0.45, 6.2], PickupKind::AmmoNails),
             ([3.5, 0.45, 4.0], PickupKind::WeaponRocketLauncher),
+            ([3.5, 0.45, 6.2], PickupKind::AmmoRockets),
             ([0.0, 3.9, -7.0], PickupKind::WeaponRailgun),
             ([-13.5, 0.55, 11.5], PickupKind::KeyRed),
             ([14.5, 0.55, 11.8], PickupKind::QuadDamage),
             ([19.5, 0.55, -1.5], PickupKind::Armor),
-            ([19.5, 0.55, -2.5], PickupKind::Ammo),
+            ([19.5, 0.55, -2.5], PickupKind::AmmoCellsSmall),
         ] {
             let id = lvl.alloc_id();
             lvl.pickups.push(PickupSpawn {
