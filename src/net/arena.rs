@@ -509,8 +509,8 @@ impl ArenaServer {
             sp.player = Player::from_spawn(spawn_pos);
             sp.player.config.gravity = 21.0 * gravity_scale;
             sp.yaw = spawn_yaw;
-            sp.hp = 100;
-            sp.armor = if instagib { 0 } else { 50 };
+            sp.hp = if sp.is_bot { 75 } else { 100 };
+            sp.armor = if instagib || sp.is_bot { 0 } else { 50 };
             sp.alive = true;
             sp.respawn_timer = 0.0;
             sp.killed_by.clear();
@@ -1742,7 +1742,8 @@ impl ArenaServer {
                             }
                         }
                     };
-                    sp.fire_cooldown = base_cd * rate_mul;
+                    let bot_cd_mul = if sp.is_bot { 1.8 } else { 1.0 };
+                    sp.fire_cooldown = base_cd * rate_mul * bot_cd_mul;
                     sp.muzzle_flash = 1.0;
                     pending_shots.push((pid, sp.weapon, sp.player.eye_position(), sp.yaw, sp.pitch));
                 }
@@ -3208,8 +3209,8 @@ impl ArenaServer {
                 name: BOT_NAMES[k % BOT_NAMES.len()].to_string(),
                 color_idx,
                 player: Player::from_spawn(Vec3::ZERO),
-                hp: 100,
-                armor: 50,
+                hp: 75,
+                armor: 0,
                 alive: true,
                 respawn_timer: 0.0,
                 killed_by: String::new(),
@@ -3337,7 +3338,7 @@ impl ArenaServer {
                     continue;
                 }
                 let d = b_eye.distance(tpos);
-                if d < 32.0 {
+                if d < 22.0 {
                     let dir = (tpos - b_eye).normalize_or(Vec3::Z);
                     if raycast_solid_blocks(b_eye, dir, d, blocks).is_none()
                         && best_enemy.is_none_or(|(_, bd)| d < bd)
@@ -3349,7 +3350,7 @@ impl ArenaServer {
             if best_enemy.is_none() {
                 for &ep in &enemy_targets {
                     let d = b_eye.distance(ep);
-                    if d < 24.0 {
+                    if d < 16.0 {
                         let dir = (ep - b_eye).normalize_or(Vec3::Z);
                         if raycast_solid_blocks(b_eye, dir, d, blocks).is_none()
                             && best_enemy.is_none_or(|(_, bd)| d < bd)
@@ -3401,28 +3402,41 @@ impl ArenaServer {
                 0
             };
 
-            let jitter_x = next_r() * 0.14;
+            let sway_yaw = (self.server_time * 3.1 + bid as f32 * 1.7).sin() * 0.21 + next_r() * 0.16;
+            let sway_pitch = (self.server_time * 2.4 + bid as f32).cos() * 0.10;
+            let turn_toward = |cur: f32, desired: f32, max_step: f32| -> (f32, f32) {
+                let mut diff = (desired - cur).rem_euclid(std::f32::consts::TAU);
+                if diff > std::f32::consts::PI {
+                    diff -= std::f32::consts::TAU;
+                }
+                let next = cur + diff.clamp(-max_step, max_step);
+                (next, diff.abs())
+            };
+            let max_turn = 2.6 * dt;
             let (target_yaw, target_pitch, forward, right, firing) =
                 if let Some((tpos, dist)) = best_enemy {
                     let to = tpos - b_eye;
                     let flat_len = Vec3::new(to.x, 0.0, to.z).length().max(0.01);
-                    let tyaw = to.x.atan2(-to.z) + jitter_x * 0.35;
-                    let tpitch = (to.y / flat_len).atan().clamp(-0.9, 0.9);
-                    let fwd = if dist > 5.0 { 1.0 } else { 0.0 };
-                    let firing = dist < 28.0 && (b_yaw - tyaw).sin().abs() < 0.28;
-                    (tyaw, tpitch, fwd, strafe * 0.85, firing)
+                    let ideal_yaw = to.x.atan2(-to.z) + sway_yaw;
+                    let (new_yaw, yaw_err) = turn_toward(b_yaw, ideal_yaw, max_turn);
+                    let tpitch = ((to.y / flat_len).atan() + sway_pitch).clamp(-0.9, 0.9);
+                    let fwd = if dist > 6.5 { 0.72 } else { 0.0 };
+                    let burst_ok = (self.server_time * 1.4 + bid as f32 * 0.9).sin() > -0.22;
+                    let firing = dist < 20.0 && yaw_err < 0.22 && burst_ok;
+                    (new_yaw, tpitch, fwd, strafe * 0.42, firing)
                 } else if let Some(wp) = wp_opt {
                     let to = wp - b_pos;
-                    let tyaw = to.x.atan2(-to.z);
-                    (tyaw, 0.0, 1.0, strafe * 0.2, false)
+                    let (new_yaw, _) = turn_toward(b_yaw, to.x.atan2(-to.z), max_turn * 1.35);
+                    (new_yaw, 0.0, 0.78, strafe * 0.15, false)
                 } else {
-                    (b_yaw + dt * 1.2, 0.0, 0.7, strafe * 0.3, false)
+                    (b_yaw + dt * 1.0, 0.0, 0.60, strafe * 0.2, false)
                 };
 
             let fwd_dir = Vec3::new(target_yaw.sin(), 0.0, -target_yaw.cos());
             let wall_ahead = raycast_solid_blocks(b_pos, fwd_dir, 1.1, blocks).is_some();
-            let jump_held = wall_ahead || (best_enemy.is_some() && next_r() > 0.42);
-            let dash = best_enemy.is_some() && b_dash_cd <= 0.0 && next_r() > 0.45;
+            let jump_held = wall_ahead || (best_enemy.is_some() && next_r() > 0.48);
+            let _ = b_dash_cd;
+            let dash = false;
 
             if let Some(bp) = self.players.get_mut(&bid) {
                 bp.bot_think_timer = think_t;

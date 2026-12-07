@@ -947,8 +947,19 @@ mod tests {
         ];
         srv.apply_config(cfg).unwrap();
 
-        // 3 arena bots spawned automatically
+        // 3 arena bots spawned automatically with weaker starter stats (75 HP, 0 AP)
         assert_eq!(srv.players.values().filter(|p| p.is_bot).count(), 3);
+        assert!(srv
+            .players
+            .values()
+            .filter(|p| p.is_bot)
+            .all(|b| b.hp == 75 && b.armor == 0));
+        #[cfg(feature = "client")]
+        {
+            let p1 = crate::level::glb::ensure_named_model_loaded("player.glb");
+            let p2 = crate::level::glb::ensure_named_model_loaded("player2.glb");
+            assert!(p1.is_some() && p2.is_some() && p1 != p2);
+        }
         assert_eq!(srv.flags.len(), 2);
 
         // Human joins team 1 (if needed, force team 1 to test deterministic capture)

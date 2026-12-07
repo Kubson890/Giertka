@@ -1085,27 +1085,32 @@ impl MpClient {
                     }
                 }
                 #[cfg(feature = "client")]
-                if snap.allow_custom_models {
-                    let max_bundle = MAX_CUSTOM_MODEL_BYTES + MAX_MODEL_RIG_BYTES + 12;
-                    for rp in &snap.players {
-                        if rp.id != self.player_id
-                            && rp.model_hash != 0
-                            && rp.model_bytes > 0
-                            && rp.model_bytes <= max_bundle
-                            && !self.model_downloads.contains_key(&rp.model_hash)
-                            && !crate::level::glb::has_model_hash(rp.model_hash)
-                        {
-                            self.model_downloads.insert(
-                                rp.model_hash,
-                                ChunkDownloadState {
-                                    hash: rp.model_hash,
-                                    name: rp.model_name.clone(),
-                                    total_len: rp.model_bytes,
-                                    chunk_size: MODEL_CHUNK_SIZE,
-                                    received_chunks: HashMap::new(),
-                                    last_request_at: Instant::now() - Duration::from_secs(1),
-                                },
-                            );
+                {
+                    if snap.players.iter().any(|rp| rp.is_bot && rp.model_hash == 0) {
+                        let _ = crate::level::glb::ensure_named_model_loaded("player.glb");
+                    }
+                    if snap.allow_custom_models {
+                        let max_bundle = MAX_CUSTOM_MODEL_BYTES + MAX_MODEL_RIG_BYTES + 12;
+                        for rp in &snap.players {
+                            if rp.id != self.player_id
+                                && rp.model_hash != 0
+                                && rp.model_bytes > 0
+                                && rp.model_bytes <= max_bundle
+                                && !self.model_downloads.contains_key(&rp.model_hash)
+                                && !crate::level::glb::has_model_hash(rp.model_hash)
+                            {
+                                self.model_downloads.insert(
+                                    rp.model_hash,
+                                    ChunkDownloadState {
+                                        hash: rp.model_hash,
+                                        name: rp.model_name.clone(),
+                                        total_len: rp.model_bytes,
+                                        chunk_size: MODEL_CHUNK_SIZE,
+                                        received_chunks: HashMap::new(),
+                                        last_request_at: Instant::now() - Duration::from_secs(1),
+                                    },
+                                );
+                            }
                         }
                     }
                     if crate::level::glb::take_peer_textures_dirty() {
@@ -1464,38 +1469,54 @@ impl MpClient {
             let mag_drop = if reloading { reload_arch.powf(1.2) } else { 0.0 };
 
             #[cfg(feature = "client")]
-            let drew_glb = if self.use_glb_model || (self.match_info.allow_custom_models && rp.model_hash != 0) {
-                crate::level::glb::with_model_for_hash(
-                    rp.model_hash,
-                    self.match_info.allow_custom_models,
-                    self.use_glb_model,
-                    |opt_glb_tex| {
-                        if let Some((glb, model_tex)) = opt_glb_tex {
-                            let pose = crate::level::glb::PlayerAnimPose {
-                                pitch: rp.pitch,
-                                scale_y,
-                                reload_frac: rp.reload_frac,
-                                walk_phase: anim.walk_phase,
-                                walk_amp: anim.walk_amp,
-                                grounded: anim.grounded,
-                                bind_pose: false,
-                            };
-                            glb.push_animated_player(
-                                &mut verts,
-                                &mut idx,
-                                base,
-                                rp.yaw,
-                                pose,
-                                model_tex,
-                            );
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                )
-            } else {
-                false
+            let drew_glb = {
+                let bot_hash = if rp.is_bot && rp.model_hash == 0 {
+                    crate::level::glb::ensure_named_model_loaded("player.glb").unwrap_or(0)
+                } else {
+                    0
+                };
+                let (eff_hash, allow_c, allow_fb) = if rp.is_bot && rp.model_hash == 0 {
+                    (bot_hash, bot_hash != 0, false)
+                } else {
+                    (
+                        rp.model_hash,
+                        self.match_info.allow_custom_models,
+                        self.use_glb_model,
+                    )
+                };
+                if allow_fb || (allow_c && eff_hash != 0) {
+                    crate::level::glb::with_model_for_hash(
+                        eff_hash,
+                        allow_c,
+                        allow_fb,
+                        |opt_glb_tex| {
+                            if let Some((glb, model_tex)) = opt_glb_tex {
+                                let pose = crate::level::glb::PlayerAnimPose {
+                                    pitch: rp.pitch,
+                                    scale_y,
+                                    reload_frac: rp.reload_frac,
+                                    walk_phase: anim.walk_phase,
+                                    walk_amp: anim.walk_amp,
+                                    grounded: anim.grounded,
+                                    bind_pose: false,
+                                };
+                                glb.push_animated_player(
+                                    &mut verts,
+                                    &mut idx,
+                                    base,
+                                    rp.yaw,
+                                    pose,
+                                    model_tex,
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                } else {
+                    false
+                }
             };
             #[cfg(not(feature = "client"))]
             let drew_glb = false;

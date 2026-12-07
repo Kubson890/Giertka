@@ -19,6 +19,7 @@ static PEER_TEXTURES_DIRTY: AtomicBool = AtomicBool::new(false);
 static ACTIVE_MODEL_NAME: OnceLock<RwLock<String>> = OnceLock::new();
 static ACTIVE_PLAYER_MODEL: OnceLock<RwLock<Option<Arc<GlbPlayerModel>>>> = OnceLock::new();
 static PEER_MODELS: OnceLock<RwLock<HashMap<u64, Arc<PeerModelEntry>>>> = OnceLock::new();
+static NAMED_MODEL_HASHES: OnceLock<RwLock<HashMap<String, Option<u64>>>> = OnceLock::new();
 
 pub struct PeerModelEntry {
     pub hash: u64,
@@ -43,6 +44,61 @@ fn active_model_lock() -> &'static RwLock<Option<Arc<GlbPlayerModel>>> {
 
 fn peer_models_lock() -> &'static RwLock<HashMap<u64, Arc<PeerModelEntry>>> {
     PEER_MODELS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn named_hashes_lock() -> &'static RwLock<HashMap<String, Option<u64>>> {
+    NAMED_MODEL_HASHES.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Loads and caches a named model from `assets/models/<filename>` into `PEER_MODELS`,
+/// returning its bundle hash if present so bots or presets can render with a fixed model
+/// independently of the user's locally selected active skin.
+pub fn ensure_named_model_loaded(filename: &str) -> Option<u64> {
+    if let Ok(cache) = named_hashes_lock().read() {
+        if let Some(&cached) = cache.get(filename) {
+            return cached;
+        }
+    }
+    let gp = model_glb_path(filename);
+    let mut loaded_hash = None;
+    if let Ok(gb) = fs::read(&gp) {
+        if gb.len() <= MAX_CUSTOM_MODEL_BYTES {
+            let rig = load_rig_profile(filename).unwrap_or_default();
+            if let Ok(rb) = serde_json::to_vec_pretty(&rig) {
+                if let Ok(bundle) = encode_model_bundle(&gb, &rb) {
+                    let hash = hash_bytes_fnv1a(&bundle);
+                    let already = peer_models_lock()
+                        .read()
+                        .is_ok_and(|m| m.contains_key(&hash));
+                    if !already {
+                        if let Ok(raw) = GlbRawData::from_glb_bytes(&gb) {
+                            let model = Arc::new(GlbPlayerModel::from_raw(&raw, rig));
+                            let has_tex = model.texture_rgba.is_some();
+                            let entry = Arc::new(PeerModelEntry {
+                                hash,
+                                name: filename.to_string(),
+                                model,
+                                tex_idx: AtomicU32::new(glb_player_tex_index()),
+                            });
+                            if let Ok(mut map) = peer_models_lock().write() {
+                                map.insert(hash, entry);
+                            }
+                            if has_tex {
+                                PEER_TEXTURES_DIRTY.store(true, Ordering::Release);
+                            }
+                            loaded_hash = Some(hash);
+                        }
+                    } else {
+                        loaded_hash = Some(hash);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut cache) = named_hashes_lock().write() {
+        cache.insert(filename.to_string(), loaded_hash);
+    }
+    loaded_hash
 }
 
 pub fn set_glb_player_tex_index(idx: u32) {
