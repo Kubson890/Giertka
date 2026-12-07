@@ -178,6 +178,9 @@ pub enum ClientMsg {
     },
     UpdatePing(u16),
     Input(ClientInputPacket),
+    Chat {
+        text: String,
+    },
     Disconnect,
 }
 
@@ -273,6 +276,14 @@ pub enum NetEventKind {
     },
     Announcement {
         text: String,
+    },
+    Chat {
+        sender: String,
+        text: String,
+        #[serde(default)]
+        color_idx: Option<u8>,
+        #[serde(default)]
+        is_server: bool,
     },
     MapChanged {
         map_hash: u64,

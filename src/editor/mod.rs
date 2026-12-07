@@ -115,6 +115,7 @@ pub struct EntityDragState {
 #[derive(Debug, Clone)]
 pub struct WallDragState {
     pub anchor_xz: [f32; 2],
+    pub press_plane_xz: [f32; 2],
     pub cur_xz: [f32; 2],
     pub y0: f32,
     pub height: f32,
@@ -241,6 +242,7 @@ pub struct EditorState {
     pub show_explorer: bool,
     pub explorer_filter: String,
     pub pending_focus: bool,
+    pub rotation_preview_active: bool,
     pending_inspector_undo: Option<Level>,
     undo_stack: Vec<Level>,
     redo_stack: Vec<Level>,
@@ -307,6 +309,7 @@ impl Default for EditorState {
             show_explorer: true,
             explorer_filter: String::new(),
             pending_focus: false,
+            rotation_preview_active: false,
             pending_inspector_undo: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -574,41 +577,215 @@ impl EditorState {
         (v / s).round() * s
     }
 
-    /// Computes `[min, max]` for the block that would be placed at the current hover point.
-    pub fn preview_place_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+    fn snap_if_close(&self, v: f32) -> f32 {
+        let r = self.snap_round(v);
+        if (v - r).abs() < 0.015 {
+            r
+        } else {
+            v
+        }
+    }
+
+    /// Computes `[min, max]` for the block that would be placed at the current hover point,
+    /// ensuring outward placement never embeds into the hit face or adjacent solid blocks.
+    pub fn preview_place_bounds(&self, level: &Level) -> Option<([f32; 3], [f32; 3])> {
         let [w, h, d] = self.brush_size;
-        if let Some(hit) = self.hover_hit {
-            let p = hit.point + hit.normal * 0.02;
-            let x0 = if hit.normal.x < -0.5 {
-                self.snap_round(hit.point.x) - w
-            } else if hit.normal.x > 0.5 {
-                self.snap_round(hit.point.x)
+        let (mut bmin, mut bmax, hit_normal, ref_pt) = if let Some(hit) = self.hover_hit {
+            let n = hit.normal.normalize_or_zero();
+            let p = hit.point + n * 0.02;
+            let x0 = if n.x < -0.5 {
+                self.snap_if_close(hit.point.x) - w
+            } else if n.x > 0.5 {
+                self.snap_if_close(hit.point.x)
             } else {
                 self.snap_floor(p.x)
             };
-            let y0 = if hit.normal.y < -0.5 {
-                self.snap_round(hit.point.y) - h
-            } else if hit.normal.y > 0.5 {
-                self.snap_round(hit.point.y)
+            let y0 = if n.y < -0.5 {
+                self.snap_if_close(hit.point.y) - h
+            } else if n.y > 0.5 {
+                self.snap_if_close(hit.point.y)
             } else {
                 self.snap_floor(p.y)
             };
-            let z0 = if hit.normal.z < -0.5 {
-                self.snap_round(hit.point.z) - d
-            } else if hit.normal.z > 0.5 {
-                self.snap_round(hit.point.z)
+            let z0 = if n.z < -0.5 {
+                self.snap_if_close(hit.point.z) - d
+            } else if n.z > 0.5 {
+                self.snap_if_close(hit.point.z)
             } else {
                 self.snap_floor(p.z)
             };
-            Some(([x0, y0, z0], [x0 + w, y0 + h, z0 + d]))
+            let mut lo = Vec3::new(x0, y0, z0);
+            let mut hi = lo + Vec3::new(w, h, d);
+            // For oblique faces (rotated walls or ramp slopes), shift the box onto the
+            // outward half-space of (hit.point, n) so no corner penetrates behind the face.
+            if n.length_squared() > 0.5 {
+                let back_corner = Vec3::new(
+                    if n.x >= 0.0 { lo.x } else { hi.x },
+                    if n.y >= 0.0 { lo.y } else { hi.y },
+                    if n.z >= 0.0 { lo.z } else { hi.z },
+                );
+                let pen = (hit.point - back_corner).dot(n);
+                if pen > 1e-4 {
+                    let push = n * pen;
+                    lo += push;
+                    hi += push;
+                }
+            }
+            (lo, hi, Some(n), p)
         } else if let Some(plane_pt) = self.hover_plane_point {
             let x0 = self.snap_floor(plane_pt.x);
             let y0 = self.grid_y;
             let z0 = self.snap_floor(plane_pt.z);
-            Some(([x0, y0, z0], [x0 + w, y0 + h, z0 + d]))
+            let lo = Vec3::new(x0, y0, z0);
+            (lo, lo + Vec3::new(w, h, d), None, plane_pt + Vec3::Y * (0.5 * h))
         } else {
-            None
+            return None;
+        };
+
+        // Depenetrate against adjacent solid blocks (both unrotated and rotated / compound).
+        let is_liquid = |blk: &Block| -> bool {
+            crate::physics::is_water_block(blk) || blk.tex_top == TextureKind::Lava as u32
+        };
+        struct SolidObb {
+            center: Vec3,
+            half: Vec3,
+            axes: [Vec3; 3],
         }
+        fn collect_solid_obbs(
+            blk: &Block,
+            parent_q: glam::Quat,
+            parent_pivot: Vec3,
+            is_liquid: &dyn Fn(&Block) -> bool,
+            out: &mut Vec<SolidObb>,
+        ) {
+            if is_liquid(blk) {
+                return;
+            }
+            let c = blk.center();
+            let q = blk.rotation_quat();
+            let xf_center = |p: Vec3| -> Vec3 {
+                let rp = if blk.is_rotated() { c + q * (p - c) } else { p };
+                parent_pivot + parent_q * (rp - parent_pivot)
+            };
+            let total_q = parent_q * q;
+            if !blk.parts.is_empty() {
+                for part in &blk.parts {
+                    let mut child_obbs = Vec::new();
+                    collect_solid_obbs(part, glam::Quat::IDENTITY, Vec3::ZERO, is_liquid, &mut child_obbs);
+                    for ch in child_obbs {
+                        out.push(SolidObb {
+                            center: xf_center(ch.center),
+                            half: ch.half,
+                            axes: ch.axes.map(|a| (total_q * a).normalize_or_zero()),
+                        });
+                    }
+                }
+                return;
+            }
+            let half = (blk.max_vec() - blk.min_vec()) * 0.5;
+            if half.x < 1e-4 || half.y < 1e-4 || half.z < 1e-4 {
+                return;
+            }
+            out.push(SolidObb {
+                center: parent_pivot + parent_q * (c - parent_pivot),
+                half,
+                axes: [
+                    (total_q * Vec3::X).normalize_or_zero(),
+                    (total_q * Vec3::Y).normalize_or_zero(),
+                    (total_q * Vec3::Z).normalize_or_zero(),
+                ],
+            });
+        }
+
+        let mut solid_obbs = Vec::with_capacity(level.blocks.len());
+        for blk in &level.blocks {
+            collect_solid_obbs(blk, glam::Quat::IDENTITY, Vec3::ZERO, &is_liquid, &mut solid_obbs);
+        }
+
+        let obb_overlap_and_pushes = |lo: Vec3, hi: Vec3, obb: &SolidObb| -> Option<Vec<Vec3>> {
+            let cb = (lo + hi) * 0.5;
+            let hb = (hi - lo) * 0.5;
+            let d = cb - obb.center;
+            let e_axes = [Vec3::X, Vec3::Y, Vec3::Z];
+
+            let mut test_axes = Vec::with_capacity(15);
+            test_axes.extend_from_slice(&e_axes);
+            test_axes.extend_from_slice(&obb.axes);
+            for ea in &e_axes {
+                for ua in &obb.axes {
+                    let cr = ea.cross(*ua);
+                    if cr.length_squared() > 1e-5 {
+                        test_axes.push(cr.normalize());
+                    }
+                }
+            }
+
+            for axis in &test_axes {
+                let rb = hb.x * axis.x.abs() + hb.y * axis.y.abs() + hb.z * axis.z.abs();
+                let re = obb.half.x * axis.dot(obb.axes[0]).abs()
+                    + obb.half.y * axis.dot(obb.axes[1]).abs()
+                    + obb.half.z * axis.dot(obb.axes[2]).abs();
+                let pen = (rb + re) - d.dot(*axis).abs();
+                if pen <= 0.01 {
+                    return None;
+                }
+            }
+
+            let mut pushes = Vec::with_capacity(12);
+            for axis in e_axes.iter().chain(obb.axes.iter()) {
+                let rb = hb.x * axis.x.abs() + hb.y * axis.y.abs() + hb.z * axis.z.abs();
+                let re = obb.half.x * axis.dot(obb.axes[0]).abs()
+                    + obb.half.y * axis.dot(obb.axes[1]).abs()
+                    + obb.half.z * axis.dot(obb.axes[2]).abs();
+                let dist = d.dot(*axis);
+                let span_b = rb * 2.0;
+                let shift_pos = (rb + re) - dist;
+                let shift_neg = -((rb + re) + dist);
+                if shift_pos.abs() <= span_b + 0.05 {
+                    pushes.push(*axis * shift_pos);
+                }
+                if shift_neg.abs() <= span_b + 0.05 {
+                    pushes.push(*axis * shift_neg);
+                }
+            }
+            Some(pushes)
+        };
+
+        for _ in 0..3 {
+            let mut moved = false;
+            for obb in &solid_obbs {
+                let Some(candidates) = obb_overlap_and_pushes(bmin, bmax, obb) else {
+                    continue;
+                };
+                let mut best: Option<((i32, f32, f32), Vec3)> = None;
+                for dv in candidates {
+                    if let Some(n) = hit_normal {
+                        if dv.dot(n) < -0.01 {
+                            continue;
+                        }
+                    }
+                    let slo = bmin + dv;
+                    let shi = bmax + dv;
+                    let clamped = ref_pt.clamp(slo, shi);
+                    let dist_ref = ref_pt.distance(clamped);
+                    let ref_outside = if dist_ref > 0.02 { 1 } else { 0 };
+                    let score = (ref_outside, dist_ref, dv.length());
+                    if best.is_none_or(|(bscore, _)| score < bscore) {
+                        best = Some((score, dv));
+                    }
+                }
+                if let Some((_, dv)) = best {
+                    bmin += dv;
+                    bmax += dv;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+
+        Some((bmin.to_array(), bmax.to_array()))
     }
 
     pub fn selected_entity_label(sel: SelectedEntity) -> &'static str {
@@ -1186,16 +1363,18 @@ impl EditorState {
 
         match self.tool {
             EditorTool::PlaceBlock => {
-                if let Some((min, max)) = self.preview_place_bounds() {
-                    let pt = self
-                        .hover_hit
-                        .map(|h| h.point + h.normal * 0.02)
-                        .or(self.hover_plane_point)
-                        .unwrap_or_else(|| Vec3::new(min[0], min[1], min[2]));
-                    let ax = self.snap_floor(pt.x);
-                    let az = self.snap_floor(pt.z);
+                if let Some((min, max)) = self.preview_place_bounds(level) {
+                    let hit_n = self.hover_hit.map(|h| h.normal).unwrap_or(Vec3::Y);
+                    let ax = if hit_n.x < -0.5 { max[0] } else { min[0] };
+                    let az = if hit_n.z < -0.5 { max[2] } else { min[2] };
+                    let press_plane_xz = self
+                        .last_ray
+                        .and_then(|(ro, rd)| self.intersect_horizontal_plane(ro, rd, min[1]))
+                        .map(|hp| [self.snap_round(hp.x), self.snap_round(hp.z)])
+                        .unwrap_or([ax, az]);
                     self.wall_drag = Some(WallDragState {
                         anchor_xz: [ax, az],
+                        press_plane_xz,
                         cur_xz: [ax, az],
                         y0: min[1],
                         height: (max[1] - min[1]).max(0.25),
@@ -1311,7 +1490,7 @@ impl EditorState {
                 );
             }
             EditorTool::PlaceMover => {
-                if let Some((min, max)) = self.preview_place_bounds() {
+                if let Some((min, max)) = self.preview_place_bounds(level) {
                     self.push_undo(level);
                     let id = level.alloc_id();
                     level.movers.push(Mover {
@@ -1397,7 +1576,7 @@ impl EditorState {
                 self.status_msg = format!("Dodano przedmiot: {}", self.new_pickup_kind.label());
             }
             EditorTool::PlaceExit => {
-                if let Some((min, max)) = self.preview_place_bounds() {
+                if let Some((min, max)) = self.preview_place_bounds(level) {
                     self.push_undo(level);
                     let id = level.alloc_id();
                     level.exits.push(LevelExit::simple(
@@ -1914,7 +2093,9 @@ impl EditorState {
         let cz = self.snap_round(hit_pt.z);
         drag.cur_xz = [cx, cz];
         let step = self.grid_step.max(0.25);
-        if (cx - drag.anchor_xz[0]).abs() >= step || (cz - drag.anchor_xz[1]).abs() >= step {
+        if (cx - drag.press_plane_xz[0]).abs() >= step
+            || (cz - drag.press_plane_xz[1]).abs() >= step
+        {
             drag.dragging = true;
         }
         let bounds = Self::wall_drag_bounds(&drag, step);
@@ -2150,7 +2331,7 @@ impl EditorState {
                     }
                 }
                 if is_primary {
-                    // Draw local 3D XYZ axis gizmo (+ rotation preview ring when rotated / dragging)
+                    // Draw local 3D XYZ axis gizmo (+ rotation preview ring only while dragging rotation)
                     let c = b.center();
                     let q = b.rotation_quat();
                     let axis_len = 0.95_f32;
@@ -2163,7 +2344,7 @@ impl EditorState {
                         lines.push(LineVertex { position: c.to_array(), color: acol });
                         lines.push(LineVertex { position: tip.to_array(), color: acol });
                     }
-                    if b.is_rotated() || self.pending_inspector_undo.is_some() {
+                    if self.rotation_preview_active {
                         let half_ext = (b.max_vec() - b.min_vec()) * 0.5;
                         let ring_r = (half_ext.x.max(half_ext.z) * 1.15).max(1.0);
                         let ring_col = [1.0, 0.85, 0.25, 0.85];
@@ -2218,7 +2399,7 @@ impl EditorState {
             || self.tool == EditorTool::PlaceMover
             || self.tool == EditorTool::PlaceExit
         {
-            if let Some((bmin, bmax)) = self.preview_place_bounds() {
+            if let Some((bmin, bmax)) = self.preview_place_bounds(level) {
                 let col = match self.tool {
                     EditorTool::PlaceMover => [0.9, 0.35, 1.0, 0.95],
                     EditorTool::PlaceExit => [0.25, 0.75, 1.0, 0.95],
@@ -2232,18 +2413,17 @@ impl EditorState {
                 );
             }
         } else if let Some(hit) = self.hover_hit {
-            if let Some(b) = level.get_block(hit.block_id) {
-                let col = if self.tool == EditorTool::SelectEdit {
-                    [0.35, 0.8, 1.0, 0.85]
-                } else {
-                    [1.0, 0.4, 0.25, 0.85]
-                };
-                push_wire_box(
-                    &mut lines,
-                    b.min_vec() - Vec3::splat(0.01),
-                    b.max_vec() + Vec3::splat(0.01),
-                    col,
-                );
+            let skip_hover_box =
+                self.tool == EditorTool::SelectEdit && sel_ids.contains(&hit.block_id);
+            if !skip_hover_box {
+                if let Some(b) = level.get_block(hit.block_id) {
+                    let col = if self.tool == EditorTool::SelectEdit {
+                        [0.35, 0.8, 1.0, 0.85]
+                    } else {
+                        [1.0, 0.4, 0.25, 0.85]
+                    };
+                    push_obb_wire(&mut lines, b, 0.01, col);
+                }
             }
         }
 
@@ -2439,6 +2619,7 @@ impl EditorState {
         level: &mut Level,
         camera_3d: &Camera,
     ) {
+        self.rotation_preview_active = false;
         if let Some(sel_ent) = self.selected_entity {
             ui.heading(format!("◆ {}", Self::selected_entity_label(sel_ent)));
             match sel_ent {
@@ -3016,11 +3197,14 @@ impl EditorState {
                                     .step_by(1.0)
                                     .suffix("°"),
                             );
-                            if resp.dragged() && resp.changed() {
-                                self.status_msg = format!(
-                                    "Podgląd obrotu {axis_lbl}: {:.0}° (puść mysz aby zatwierdzić)",
-                                    block_copy.rotation_deg[axis_i]
-                                );
+                            if resp.dragged() {
+                                self.rotation_preview_active = true;
+                                if resp.changed() {
+                                    self.status_msg = format!(
+                                        "Podgląd obrotu {axis_lbl}: {:.0}° (puść mysz aby zatwierdzić)",
+                                        block_copy.rotation_deg[axis_i]
+                                    );
+                                }
                             }
                             track_resp(
                                 &mut self.pending_inspector_undo,
@@ -4383,5 +4567,122 @@ impl EditorState {
         self.topdown = topdown;
 
         (cmd, viewport_3d_rect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_gizmo_wireframe_follows_block_rotation_and_skips_selected() {
+        let mut level = Level::empty("rot_hover_test");
+        let mut block = Block::new(10, [-5.0, 0.0, -0.25], [5.0, 2.0, 0.25], 0, 0, 0);
+        block.rotation_deg = [0.0, 90.0, 0.0];
+        level.blocks.push(block);
+
+        let mut editor = EditorState::default();
+        editor.tool = EditorTool::SelectEdit;
+        editor.hover_hit = Some(RayHit {
+            distance: 5.0,
+            point: Vec3::ZERO,
+            normal: Vec3::X,
+            block_id: 10,
+        });
+
+        let lines = editor.build_gizmo_lines(&level);
+        let hover_col = [0.35_f32, 0.8, 1.0, 0.85];
+        let hover_verts: Vec<[f32; 3]> = lines
+            .iter()
+            .filter(|v| v.color == hover_col)
+            .map(|v| v.position)
+            .collect();
+        assert!(!hover_verts.is_empty());
+        // With 90 deg Y rotation, the long +/-5m extent is along Z, not X.
+        for p in &hover_verts {
+            assert!(p[0].abs() < 0.3, "unexpected unrotated X extent: {p:?}");
+            assert!(p[2].abs() > 4.9, "expected rotated Z extent: {p:?}");
+        }
+
+        // Selecting the block in SelectEdit suppresses redundant hover cyan box over selection yellow OBB
+        editor.select_single_block(10);
+        let lines_selected = editor.build_gizmo_lines(&level);
+        assert!(lines_selected.iter().all(|v| v.color != hover_col));
+    }
+
+    #[test]
+    fn place_bounds_stay_flush_outside_non_grid_walls_adjacent_walls_and_rotated_faces() {
+        let mut level = Level::empty("place_flush_test");
+        // Wall at x = [1.5..2.0], y = [0.0..4.0], z = [-2.0..2.0] and floor [-5..5, -1..0, -5..5]
+        level.add_block([1.5, 0.0, -2.0], [2.0, 4.0, 2.0], 0, 0, 0);
+        level.add_block([-5.0, -1.0, -5.0], [5.0, 0.0, 5.0], 0, 0, 0);
+
+        let mut editor = EditorState::default();
+        editor.grid_step = 1.0;
+        editor.brush_size = [1.0, 1.0, 1.0];
+
+        // 1. Clicking -X face at x = 1.5 must NOT snap_round(1.5) to 2.0 inside the wall!
+        editor.hover_hit = Some(RayHit {
+            distance: 3.0,
+            point: Vec3::new(1.5, 0.5, 0.2),
+            normal: Vec3::NEG_X,
+            block_id: 1,
+        });
+        let (pmin, pmax) = editor.preview_place_bounds(&level).unwrap();
+        assert!((pmax[0] - 1.5).abs() < 1e-4, "max.x={:?} clipped into wall", pmax[0]);
+        assert!((pmin[0] - 0.5).abs() < 1e-4);
+
+        // 2. Clicking floor at x = 1.2 near the wall at x = 1.5 pushes out along -X instead of embedding
+        editor.hover_hit = Some(RayHit {
+            distance: 3.0,
+            point: Vec3::new(1.2, 0.0, 0.5),
+            normal: Vec3::Y,
+            block_id: 2,
+        });
+        let (fmin, fmax) = editor.preview_place_bounds(&level).unwrap();
+        assert!(fmax[0] <= 1.5001, "floor placement clipped into adjacent wall: {fmin:?}..{fmax:?}");
+        assert!((fmin[1] - 0.0).abs() < 1e-4);
+
+        // 3. Clicking an oblique 45-deg rotated wall stays in front of its hit plane
+        let n_oblique = Vec3::new(-1.0, 0.0, 1.0).normalize();
+        let hp = Vec3::new(-1.0, 1.0, 1.0);
+        editor.hover_hit = Some(RayHit {
+            distance: 2.0,
+            point: hp,
+            normal: n_oblique,
+            block_id: 99,
+        });
+        let (rmin, rmax) = editor.preview_place_bounds(&level).unwrap();
+        for cx in [rmin[0], rmax[0]] {
+            for cz in [rmin[2], rmax[2]] {
+                let d = (Vec3::new(cx, rmin[1], cz) - hp).dot(n_oblique);
+                assert!(d >= -1e-4, "corner ({cx}, {cz}) penetrated oblique hit face: {d}");
+            }
+        }
+
+        // 4. Clicking on floor right next to a 45-deg rotated solid wall depenetrates outside the rotated wall
+        let mut rot_wall = Block::new(100, [0.5, 0.0, -2.0], [1.5, 3.0, 2.0], 0, 0, 0);
+        rot_wall.rotation_deg = [0.0, 45.0, 0.0];
+        level.blocks.push(rot_wall.clone());
+        editor.hover_hit = Some(RayHit {
+            distance: 3.0,
+            point: Vec3::new(0.2, 0.0, 0.2),
+            normal: Vec3::Y,
+            block_id: 2,
+        });
+        let (rfmin, rfmax) = editor.preview_place_bounds(&level).unwrap();
+        // Placed box must not overlap the rotated wall's interior in local OBB coordinates
+        let q_inv = rot_wall.rotation_quat().inverse();
+        let rc = rot_wall.center();
+        let lo = Vec3::from_array(rfmin);
+        let hi = Vec3::from_array(rfmax);
+        let center_local = rc + q_inv * ((lo + hi) * 0.5 - rc);
+        let half_local_x = (hi.x - lo.x) * 0.5 * q_inv.mul_vec3(Vec3::X).x.abs()
+            + (hi.z - lo.z) * 0.5 * q_inv.mul_vec3(Vec3::Z).x.abs();
+        let wall_half_x = (rot_wall.max[0] - rot_wall.min[0]) * 0.5;
+        assert!(
+            (center_local.x - rc.x).abs() >= half_local_x + wall_half_x - 0.02,
+            "placed box penetrated rotated wall: center_local={center_local:?}"
+        );
     }
 }

@@ -6,7 +6,9 @@ pub mod protocol;
 pub mod web;
 
 pub use arena::ArenaServer;
-pub use client::{MpAudioEvents, MpClient, MpConnStatus, ServerBrowser, ServerBrowserEntry};
+pub use client::{
+    ChatLine, MpAudioEvents, MpClient, MpConnStatus, ServerBrowser, ServerBrowserEntry,
+};
 pub use config::{MatchMode, ServerConfig};
 pub use host::{
     default_host_data_dir, detect_lan_ip, HostMatchConfig, HostNetStatus, HostedServerHandle,
@@ -745,6 +747,53 @@ mod tests {
             .expect("snapshot");
         assert_eq!(snap.enemies.len(), 1);
         assert!(!snap.enemies[0].alive);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn player_and_server_console_chat_events_broadcast_in_snapshots() {
+        let dir = temp_server_dir("chat");
+        let mut srv = ArenaServer::new(&dir, None).unwrap();
+        let addr1: SocketAddr = "127.0.0.1:41501".parse().unwrap();
+        let _ = srv.handle_packet(
+            addr1,
+            ClientMsg::Join {
+                protocol: PROTOCOL_VERSION,
+                name: "Ranger".to_string(),
+                color_idx: 1,
+                model_hash: 0,
+                model_name: String::new(),
+                model_bytes: 0,
+            },
+        );
+        let _ = srv.handle_packet(
+            addr1,
+            ClientMsg::Chat {
+                text: "Hej na arenie!".to_string(),
+            },
+        );
+        assert!(srv.broadcast_chat("SERWER", "Restart mapy za minutę", None, true));
+        assert!(!srv.broadcast_chat("SERWER", "   \n ", None, true));
+
+        let pkts = srv.tick(0.05);
+        let snap = pkts
+            .iter()
+            .find_map(|(_, m)| match m {
+                ServerMsg::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .expect("snapshot");
+        assert!(snap.events.iter().any(|ev| matches!(
+            &ev.kind,
+            NetEventKind::Chat { sender, text, color_idx: Some(1), is_server: false }
+            if sender == "Ranger" && text == "Hej na arenie!"
+        )));
+        assert!(snap.events.iter().any(|ev| matches!(
+            &ev.kind,
+            NetEventKind::Chat { sender, text, color_idx: None, is_server: true }
+            if sender == "SERWER" && text == "Restart mapy za minutę"
+        )));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

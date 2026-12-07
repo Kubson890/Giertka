@@ -5,10 +5,10 @@ use glam::{Quat, Vec3};
 use crate::renderer::{Camera, LineVertex};
 use giertka::game::{push_weapon_model_parts, WeaponKind};
 use giertka::level::glb::{
-    active_model_name, auto_detect_rig, glb_player_tex_index, import_glb_into_models,
-    list_player_models, load_rig_profile, model_glb_path, save_rig_profile,
-    set_active_model_instance, GlbPlayerModel, GlbRawData, LimbZone, PlayerAnimPose, RigProfile,
-    MODELS_DIR,
+    active_model_name, auto_detect_rig, auto_detect_rig_with_orientation,
+    detect_auto_orientation, glb_player_tex_index, import_glb_into_models, list_player_models,
+    load_rig_profile, model_glb_path, save_rig_profile, set_active_model_instance, GlbPlayerModel,
+    GlbRawData, LimbZone, PlayerAnimPose, RigProfile, MODELS_DIR,
 };
 use giertka::level::textures::TextureKind;
 use giertka::level::{build_level_mesh, Level, PointLight, Vertex};
@@ -58,6 +58,8 @@ pub struct ModelConverterState {
     pub anim_mode: PreviewAnimMode,
     pub show_weapon: bool,
     pub show_gizmos: bool,
+    pub highlight_selected_limb: bool,
+    pub mirror_edit: bool,
     pub import_path_input: String,
     pub orbit_yaw: f32,
     pub orbit_pitch: f32,
@@ -104,6 +106,8 @@ impl Default for ModelConverterState {
             anim_mode: PreviewAnimMode::Walk,
             show_weapon: true,
             show_gizmos: true,
+            highlight_selected_limb: true,
+            mirror_edit: true,
             import_path_input: String::new(),
             orbit_yaw: std::f32::consts::PI - 0.50,
             orbit_pitch: -0.18,
@@ -170,16 +174,40 @@ impl ModelConverterState {
         }
     }
 
-    pub fn run_auto_rig(&mut self, keep_facing: bool) {
+    pub fn run_auto_rig(&mut self, keep_orientation: bool) {
         if let Some(raw) = &self.raw_data {
-            let facing_ov = if keep_facing {
-                Some(self.rig.facing_yaw_deg)
+            if keep_orientation {
+                let t_ov = Some(self.rig.effective_arm_down_deg() < 68.0);
+                self.rig = auto_detect_rig_with_orientation(
+                    raw,
+                    self.rig.rot_x_deg,
+                    self.rig.facing_yaw_deg,
+                    self.rig.rot_z_deg,
+                    self.rig.mirror_x,
+                    self.rig.offset_xyz,
+                    self.rig.target_height,
+                    t_ov,
+                    true,
+                );
+                self.status_msg = "Przeliczono kości z zachowaniem obecnego obrotu".to_string();
             } else {
-                None
-            };
-            self.rig = auto_detect_rig(raw, facing_ov);
+                let (rx, ry, rz) = detect_auto_orientation(raw);
+                self.rig = auto_detect_rig_with_orientation(
+                    raw,
+                    rx,
+                    ry,
+                    rz,
+                    false,
+                    [0.0, 0.0, 0.0],
+                    self.rig.target_height,
+                    None,
+                    true,
+                );
+                self.status_msg = format!(
+                    "Auto-wyprostowano (X:{rx:.0}° Y:{ry:.0}° Z:{rz:.0}°) i przeliczono kości"
+                );
+            }
             self.rebuild_preview();
-            self.status_msg = "Przeliczono kości i strefy automatycznie (Auto-Rig)".to_string();
         }
     }
 
@@ -232,7 +260,7 @@ impl ModelConverterState {
         };
         let target = Vec3::new(0.0, 0.95, 0.0);
         let fwd = cam.forward();
-        cam.position = target - fwd * self.orbit_dist.clamp(1.2, 8.0);
+        cam.position = target - fwd * self.orbit_dist.clamp(0.8, 10.0);
         cam
     }
 
@@ -288,13 +316,20 @@ impl ModelConverterState {
 
         let pose = self.current_pose(elapsed);
         if let Some(model) = &self.preview_model {
-            model.push_animated_player(
+            let hi = if self.highlight_selected_limb && self.selected_limb != LimbZone::Body {
+                Some(self.selected_limb)
+            } else {
+                None
+            };
+            model.push_animated_player_highlighted(
                 &mut verts,
                 &mut idx,
                 Vec3::ZERO,
                 self.preview_yaw,
                 pose,
                 glb_player_tex_index(),
+                hi,
+                TextureKind::NeonTech as u32,
             );
 
             if self.show_weapon && !pose.bind_pose {
@@ -435,13 +470,53 @@ impl ModelConverterState {
                     }
 
                     ui.separator();
-                    ui.strong("2. Orientacja i automatyczne kości");
+                    ui.strong("2. Orientacja 3D i automatyczne kości");
+                    if let Some(raw) = &self.raw_data {
+                        let span = raw.bounds_max - raw.bounds_min;
+                        ui.small(format!(
+                            "Siatka: {} wierzch. | Tekstura: {}",
+                            raw.vertices.len(),
+                            if raw.texture_rgba.is_some() { "TAK" } else { "BRAK" }
+                        ));
+                        ui.small(format!(
+                            "Bazowe wymiary X:{:.2} Y:{:.2} Z:{:.2}",
+                            span.x, span.y, span.z
+                        ));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("🧭 Auto-Wyprostuj + Rig").clicked() {
+                            self.run_auto_rig(false);
+                        }
+                        if ui.button("🤖 Auto-Rig (ten obrót)").clicked() {
+                            self.run_auto_rig(true);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.rig.rot_x_deg, -180.0..=180.0)
+                                .step_by(1.0)
+                                .suffix("°")
+                                .text("Obrót X (Z-up)"),
+                        )
+                        .changed()
+                    {
+                        rig_changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        for deg in [-90.0_f32, 0.0, 90.0, 180.0] {
+                            if ui.small_button(format!("X:{deg:.0}°")).clicked() {
+                                self.rig.rot_x_deg = deg;
+                                rig_changed = true;
+                            }
+                        }
+                    });
                     if ui
                         .add(
                             egui::Slider::new(&mut self.rig.facing_yaw_deg, 0.0..=360.0)
                                 .step_by(1.0)
                                 .suffix("°")
-                                .text("Przód (-Z)"),
+                                .text("Obrót Y (Przód -Z)"),
                         )
                         .changed()
                     {
@@ -449,7 +524,7 @@ impl ModelConverterState {
                     }
                     ui.horizontal(|ui| {
                         for deg in [0.0_f32, 90.0, 180.0, 270.0] {
-                            if ui.small_button(format!("{deg:.0}°")).clicked() {
+                            if ui.small_button(format!("Y:{deg:.0}°")).clicked() {
                                 self.rig.facing_yaw_deg = deg;
                                 rig_changed = true;
                             }
@@ -457,7 +532,49 @@ impl ModelConverterState {
                     });
                     if ui
                         .add(
-                            egui::Slider::new(&mut self.rig.target_height, 1.3..=2.3)
+                            egui::Slider::new(&mut self.rig.rot_z_deg, -180.0..=180.0)
+                                .step_by(1.0)
+                                .suffix("°")
+                                .text("Obrót Z (Przechył)"),
+                        )
+                        .changed()
+                    {
+                        rig_changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        for deg in [-90.0_f32, 0.0, 90.0] {
+                            if ui.small_button(format!("Z:{deg:.0}°")).clicked() {
+                                self.rig.rot_z_deg = deg;
+                                rig_changed = true;
+                            }
+                        }
+                        if ui.checkbox(&mut self.rig.mirror_x, "Odbij X").changed() {
+                            rig_changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Przesuń:");
+                        for (ax_i, lbl) in [(0, "X"), (1, "Y"), (2, "Z")] {
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut self.rig.offset_xyz[ax_i])
+                                        .speed(0.01)
+                                        .range(-1.5..=1.5)
+                                        .prefix(format!("{lbl}:")),
+                                )
+                                .changed()
+                            {
+                                rig_changed = true;
+                            }
+                        }
+                        if ui.small_button("0").clicked() {
+                            self.rig.offset_xyz = [0.0, 0.0, 0.0];
+                            rig_changed = true;
+                        }
+                    });
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.rig.target_height, 1.0..=3.2)
                                 .step_by(0.01)
                                 .suffix("m")
                                 .text("Wzrost"),
@@ -466,6 +583,33 @@ impl ModelConverterState {
                     {
                         rig_changed = true;
                     }
+                    let mut arm_deg = self.rig.effective_arm_down_deg();
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut arm_deg, 0.0..=90.0)
+                                .step_by(1.0)
+                                .suffix("°")
+                                .text("Ręce w spoczynku"),
+                        )
+                        .changed()
+                    {
+                        self.rig.arm_down_deg = arm_deg;
+                        self.rig.t_pose_arms = arm_deg < 68.0;
+                        rig_changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        for (lbl, deg, tp) in [
+                            ("T-Pose 0°", 0.0_f32, true),
+                            ("A-Pose 35°", 35.0, true),
+                            ("W dół 90°", 90.0, false),
+                        ] {
+                            if ui.small_button(lbl).clicked() {
+                                self.rig.arm_down_deg = deg;
+                                self.rig.t_pose_arms = tp;
+                                rig_changed = true;
+                            }
+                        }
+                    });
                     if ui
                         .add(
                             egui::Slider::new(&mut self.rig.elbow_bend_deg, 0.0..=75.0)
@@ -488,12 +632,6 @@ impl ModelConverterState {
                     {
                         rig_changed = true;
                     }
-                    if ui
-                        .checkbox(&mut self.rig.t_pose_arms, "Poza bazowa T-Pose (ręce w bok)")
-                        .changed()
-                    {
-                        rig_changed = true;
-                    }
                     let has_skin = self.raw_data.as_ref().is_some_and(|r| r.has_gltf_skin);
                     if has_skin
                         && ui
@@ -502,14 +640,6 @@ impl ModelConverterState {
                     {
                         rig_changed = true;
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("🤖 Auto-Rig (wykryj kości)").clicked() {
-                            self.run_auto_rig(true);
-                        }
-                        if ui.button("Reset + obrót").clicked() {
-                            self.run_auto_rig(false);
-                        }
-                    });
 
                     ui.separator();
                     ui.strong("3. Podgląd animacji i kamera");
@@ -527,6 +657,24 @@ impl ModelConverterState {
                             .step_by(0.02)
                             .text("Celowanie góra/dół"),
                     );
+                    let mut pyaw_deg = self.preview_yaw.to_degrees();
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut pyaw_deg, -180.0..=180.0)
+                                .step_by(1.0)
+                                .suffix("°")
+                                .text("Obrót podglądu"),
+                        )
+                        .changed()
+                    {
+                        self.preview_yaw = pyaw_deg.to_radians();
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut self.orbit_dist, 0.8..=8.0)
+                            .step_by(0.05)
+                            .suffix("m")
+                            .text("Zoom kamery"),
+                    );
                     ui.small("PPM + przeciągnij w oknie 3D: obrót kamery | Scroll: zoom");
                 });
             });
@@ -535,7 +683,12 @@ impl ModelConverterState {
             .exact_width(310.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.strong("4. Edycja kości i zgięć (niezależne L / P)");
+                    ui.strong("4. Edycja kości i zgięć");
+                    ui.checkbox(
+                        &mut self.highlight_selected_limb,
+                        "🎨 Podświetl wybraną strefę na modelu",
+                    );
+                    ui.checkbox(&mut self.mirror_edit, "🔗 Edycja symetryczna (L ↔ P)");
                     ui.add_space(4.0);
                     let counts = self
                         .preview_model
@@ -567,6 +720,7 @@ impl ModelConverterState {
 
                     ui.separator();
                     let sel_limb = self.selected_limb;
+                    let mut limb_edited = false;
                     if let Some(lb) = self.rig.limb_mut(sel_limb) {
                         ui.strong(format!("Staw (Pivot) — {}", sel_limb.label()));
                         for (axis_i, axis_lbl) in ["Pivot X", "Pivot Y", "Pivot Z"].iter().enumerate()
@@ -580,7 +734,7 @@ impl ModelConverterState {
                                 )
                                 .changed()
                             {
-                                rig_changed = true;
+                                limb_edited = true;
                             }
                         }
 
@@ -602,7 +756,7 @@ impl ModelConverterState {
                                 )
                                 .changed()
                             {
-                                rig_changed = true;
+                                limb_edited = true;
                             }
                             if ui
                                 .add(
@@ -612,7 +766,7 @@ impl ModelConverterState {
                                 )
                                 .changed()
                             {
-                                rig_changed = true;
+                                limb_edited = true;
                             }
                         }
                         if lb.box_min[0] > lb.box_max[0] {
@@ -632,8 +786,14 @@ impl ModelConverterState {
                             )
                             .changed()
                         {
-                            rig_changed = true;
+                            limb_edited = true;
                         }
+                    }
+                    if limb_edited {
+                        if self.mirror_edit {
+                            self.rig.mirror_limb(sel_limb);
+                        }
+                        rig_changed = true;
                     }
                 });
             });

@@ -510,12 +510,26 @@ impl LimbRigBox {
     }
 }
 
+fn default_arm_down_deg() -> f32 {
+    -1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RigProfile {
     pub facing_yaw_deg: f32,
+    #[serde(default)]
+    pub rot_x_deg: f32,
+    #[serde(default)]
+    pub rot_z_deg: f32,
+    #[serde(default)]
+    pub mirror_x: bool,
+    #[serde(default)]
+    pub offset_xyz: [f32; 3],
     pub target_height: f32,
     pub t_pose_arms: bool,
+    #[serde(default = "default_arm_down_deg")]
+    pub arm_down_deg: f32,
     pub use_gltf_skin: bool,
     pub elbow_bend_deg: f32,
     pub knee_bend_deg: f32,
@@ -534,8 +548,13 @@ impl Default for RigProfile {
     fn default() -> Self {
         Self {
             facing_yaw_deg: 180.0,
+            rot_x_deg: 0.0,
+            rot_z_deg: 0.0,
+            mirror_x: false,
+            offset_xyz: [0.0, 0.0, 0.0],
             target_height: 1.85,
             t_pose_arms: true,
+            arm_down_deg: -1.0,
             use_gltf_skin: true,
             elbow_bend_deg: 24.0,
             knee_bend_deg: 42.0,
@@ -598,6 +617,16 @@ impl Default for RigProfile {
 }
 
 impl RigProfile {
+    pub fn effective_arm_down_deg(&self) -> f32 {
+        if self.arm_down_deg >= 0.0 {
+            self.arm_down_deg.clamp(0.0, 90.0)
+        } else if self.t_pose_arms {
+            0.0
+        } else {
+            90.0
+        }
+    }
+
     pub fn limb_mut(&mut self, zone: LimbZone) -> Option<&mut LimbRigBox> {
         match zone {
             LimbZone::Head => Some(&mut self.head),
@@ -853,6 +882,15 @@ impl GlbRawData {
                 }
             }
         }
+        if texture_rgba.is_none() {
+            if let Some(rgba_px) = prim_solid_color_rgba(&gltf) {
+                let mut solid = Vec::with_capacity((TEX_SIZE * TEX_SIZE * 4) as usize);
+                for _ in 0..(TEX_SIZE * TEX_SIZE) {
+                    solid.extend_from_slice(&rgba_px);
+                }
+                texture_rgba = Some(solid);
+            }
+        }
 
         Ok(Self {
             vertices,
@@ -865,8 +903,96 @@ impl GlbRawData {
     }
 }
 
+pub fn detect_auto_orientation(raw: &GlbRawData) -> (f32, f32, f32) {
+    let span = raw.bounds_max - raw.bounds_min;
+    if span.z > span.y * 1.15 && span.z >= span.x * 1.15 {
+        // Z-up mesh (e.g. Sketchfab FBX -> glTF): stand +Z upright to +Y via rot_x = -90 deg
+        let z_lo = raw.bounds_min.z + span.z * 0.12;
+        let z_hi = raw.bounds_min.z + span.z * 0.85;
+        let (mut mid_x, mut mid_y, mut mid_n) = (0.0_f32, 0.0_f32, 0usize);
+        let (mut ext_x, mut ext_y, mut ext_n) = (0.0_f32, 0.0_f32, 0usize);
+        for v in &raw.vertices {
+            if v.pos.z >= z_lo && v.pos.z <= z_hi {
+                mid_x += v.pos.x;
+                mid_y += v.pos.y;
+                mid_n += 1;
+            } else {
+                ext_x += v.pos.x;
+                ext_y += v.pos.y;
+                ext_n += 1;
+            }
+        }
+        let mx = if mid_n > 0 { mid_x / mid_n as f32 } else { 0.0 };
+        let my = if mid_n > 0 { mid_y / mid_n as f32 } else { 0.0 };
+        let ex = if ext_n > 0 { ext_x / ext_n as f32 } else { mx };
+        let ey = if ext_n > 0 { ext_y / ext_n as f32 } else { my };
+        let yaw = if span.y > span.x * 1.15 {
+            if ex - mx >= 0.0 { 90.0 } else { 270.0 }
+        } else if ey - my >= 0.0 {
+            180.0
+        } else {
+            0.0
+        };
+        (-90.0, yaw, 0.0)
+    } else if span.x > span.y * 1.15 && span.x >= span.z * 1.15 {
+        let yaw = if span.z > span.y * 1.15 { 90.0 } else { 180.0 };
+        (0.0, yaw, 90.0)
+    } else {
+        let yaw = if span.z > span.x * 1.25 { 90.0 } else { 180.0 };
+        (0.0, yaw, 0.0)
+    }
+}
+
+fn orient_raw_points(
+    raw: &GlbRawData,
+    rot_x_deg: f32,
+    facing_yaw_deg: f32,
+    rot_z_deg: f32,
+    mirror_x: bool,
+    offset_xyz: [f32; 3],
+    target_height: f32,
+) -> (Vec<(Vec3, Vec3, Option<(LimbZone, f32)>)>, f32) {
+    let raw_center = (raw.bounds_min + raw.bounds_max) * 0.5;
+    let rot_q = Quat::from_rotation_y(facing_yaw_deg.to_radians())
+        * Quat::from_rotation_x(rot_x_deg.to_radians())
+        * Quat::from_rotation_z(rot_z_deg.to_radians());
+
+    let mut rotated: Vec<(Vec3, Vec3, Option<(LimbZone, f32)>)> =
+        Vec::with_capacity(raw.vertices.len());
+    let mut rmin = Vec3::splat(f32::MAX);
+    let mut rmax = Vec3::splat(f32::MIN);
+    for rv in &raw.vertices {
+        let mut p = rot_q * (rv.pos - raw_center);
+        let mut n = (rot_q * rv.normal).normalize_or(Vec3::Y);
+        if mirror_x {
+            p.x = -p.x;
+            n.x = -n.x;
+        }
+        rmin = rmin.min(p);
+        rmax = rmax.max(p);
+        rotated.push((p, n, rv.skin_zone));
+    }
+
+    let rspan_y = (rmax.y - rmin.y).max(0.001);
+    let h = target_height.clamp(1.0, 3.6);
+    let scale = h / rspan_y;
+    let cx = (rmin.x + rmax.x) * 0.5;
+    let cz = (rmin.z + rmax.z) * 0.5;
+    let off = Vec3::from_array(offset_xyz);
+
+    for (p, _, _) in &mut rotated {
+        *p = Vec3::new((p.x - cx) * scale, (p.y - rmin.y) * scale, (p.z - cz) * scale) + off;
+    }
+    (rotated, h)
+}
+
 pub fn auto_detect_rig(raw: &GlbRawData, facing_override_deg: Option<f32>) -> RigProfile {
-    auto_detect_rig_with_params(raw, facing_override_deg, 1.85, None, true)
+    if let Some(yaw) = facing_override_deg {
+        auto_detect_rig_with_orientation(raw, 0.0, yaw, 0.0, false, [0.0; 3], 1.85, None, true)
+    } else {
+        let (rx, ry, rz) = detect_auto_orientation(raw);
+        auto_detect_rig_with_orientation(raw, rx, ry, rz, false, [0.0; 3], 1.85, None, true)
+    }
 }
 
 pub fn auto_detect_rig_with_params(
@@ -876,26 +1002,43 @@ pub fn auto_detect_rig_with_params(
     t_pose_override: Option<bool>,
     has_legs: bool,
 ) -> RigProfile {
-    let span = raw.bounds_max - raw.bounds_min;
-    let h = target_height.clamp(1.0, 3.6);
-    let scale = h / span.y.max(0.001);
-    let center_x = (raw.bounds_min.x + raw.bounds_max.x) * 0.5;
-    let center_z = (raw.bounds_min.z + raw.bounds_max.z) * 0.5;
-    let facing_yaw_deg = facing_override_deg.unwrap_or(180.0);
-    let facing_q = Quat::from_rotation_y(facing_yaw_deg.to_radians());
+    let yaw = facing_override_deg.unwrap_or(180.0);
+    auto_detect_rig_with_orientation(
+        raw,
+        0.0,
+        yaw,
+        0.0,
+        false,
+        [0.0; 3],
+        target_height,
+        t_pose_override,
+        has_legs,
+    )
+}
 
-    let pts: Vec<(Vec3, Option<(LimbZone, f32)>)> = raw
-        .vertices
-        .iter()
-        .map(|rv| {
-            let centered = Vec3::new(
-                (rv.pos.x - center_x) * scale,
-                (rv.pos.y - raw.bounds_min.y) * scale,
-                (rv.pos.z - center_z) * scale,
-            );
-            (facing_q * centered, rv.skin_zone)
-        })
-        .collect();
+#[allow(clippy::too_many_arguments)]
+pub fn auto_detect_rig_with_orientation(
+    raw: &GlbRawData,
+    rot_x_deg: f32,
+    facing_yaw_deg: f32,
+    rot_z_deg: f32,
+    mirror_x: bool,
+    offset_xyz: [f32; 3],
+    target_height: f32,
+    t_pose_override: Option<bool>,
+    has_legs: bool,
+) -> RigProfile {
+    let (oriented, h) = orient_raw_points(
+        raw,
+        rot_x_deg,
+        facing_yaw_deg,
+        rot_z_deg,
+        mirror_x,
+        offset_xyz,
+        target_height,
+    );
+    let pts: Vec<(Vec3, Option<(LimbZone, f32)>)> =
+        oriented.into_iter().map(|(p, _, s)| (p, s)).collect();
 
     let s = h / 1.85;
     let mut min_x = f32::MAX;
@@ -920,31 +1063,86 @@ pub fn auto_detect_rig_with_params(
     let span_x_m = (max_x - min_x).max(0.1);
     let t_pose_arms = t_pose_override.unwrap_or(span_x_m > h * 0.62);
     let arm_inner_x = if t_pose_arms {
-        (waist_half_x * 1.25).clamp(0.21 * s, 0.48 * s)
+        (waist_half_x * 1.18).clamp(0.20 * s, 0.48 * s)
     } else {
         (waist_half_x * 1.02).clamp(0.18 * s, 0.44 * s)
     };
+    let shoulder_y = if has_legs { 1.31 * s } else { 0.62 * h };
+    let shoulder_x = (arm_inner_x + 0.03 * s).clamp(0.20 * s, 0.48 * s);
+    let outer_r = (max_x + 0.25 * s).max(arm_inner_x + 0.45 * s);
+    let outer_l = (min_x - 0.25 * s).min(-arm_inner_x - 0.45 * s);
+
+    // Measure actual arm vertical span & A-pose slope from outer arm vertices
+    let mut arm_pts_min_y = f32::MAX;
+    let mut arm_pts_max_y = f32::MIN;
+    let mut wrist_sum_x = 0.0_f32;
+    let mut wrist_sum_y = 0.0_f32;
+    let mut wrist_cnt = 0usize;
+    let wrist_thresh = shoulder_x + (max_x.abs().max(min_x.abs()) - shoulder_x).max(0.25 * s) * 0.58;
+    for (p, _) in &pts {
+        if p.x.abs() > arm_inner_x + 0.05 * s && p.y >= 0.45 * s && p.y <= 1.70 * s {
+            arm_pts_min_y = arm_pts_min_y.min(p.y);
+            arm_pts_max_y = arm_pts_max_y.max(p.y);
+            if p.x.abs() >= wrist_thresh {
+                wrist_sum_x += p.x.abs();
+                wrist_sum_y += p.y;
+                wrist_cnt += 1;
+            }
+        }
+    }
+
     let arm_min_y = if !has_legs {
         0.38 * h
     } else if t_pose_arms {
-        0.96 * s
+        if arm_pts_min_y < f32::MAX {
+            (arm_pts_min_y - 0.10 * s).clamp(0.48 * s, 1.02 * s)
+        } else {
+            0.90 * s
+        }
     } else {
-        0.68 * s
+        0.66 * s
     };
-    let arm_max_y = if has_legs { 1.62 * s } else { 0.82 * h };
-    let shoulder_y = if has_legs { 1.31 * s } else { 0.62 * h };
+    let arm_max_y = if has_legs {
+        if arm_pts_max_y > f32::MIN {
+            (arm_pts_max_y + 0.16 * s).clamp(1.50 * s, 1.82 * s)
+        } else {
+            1.62 * s
+        }
+    } else {
+        0.82 * h
+    };
+
+    let arm_down_deg = if t_pose_arms && wrist_cnt > 0 {
+        let wx = wrist_sum_x / wrist_cnt as f32;
+        let wy = wrist_sum_y / wrist_cnt as f32;
+        ((shoulder_y - wy).max(0.0))
+            .atan2((wx - shoulder_x).max(0.15 * s))
+            .to_degrees()
+            .clamp(0.0, 65.0)
+    } else if t_pose_arms {
+        0.0
+    } else {
+        90.0
+    };
+
     let elbow_y = if has_legs {
-        if t_pose_arms { 1.30 * s } else { 1.04 * s }
+        if t_pose_arms {
+            if wrist_cnt > 0 {
+                let wy = wrist_sum_y / wrist_cnt as f32;
+                shoulder_y * 0.55 + wy * 0.45
+            } else {
+                1.30 * s
+            }
+        } else {
+            1.04 * s
+        }
     } else {
         0.60 * h
     };
     let neck_y = if has_legs { 1.43 * s } else { 0.72 * h };
     let hip_y = if has_legs { 0.92 * s } else { -1.0 };
     let knee_y = if has_legs { 0.47 * s } else { -1.0 };
-    let shoulder_x = (arm_inner_x + 0.03 * s).clamp(0.21 * s, 0.48 * s);
     let hip_x = (waist_half_x * 0.65).clamp(0.09 * s, 0.28 * s);
-    let outer_r = (max_x + 0.25 * s).max(arm_inner_x + 0.45 * s);
-    let outer_l = (min_x - 0.25 * s).min(-arm_inner_x - 0.45 * s);
     let leg_outer = (waist_half_x * 3.5).max(0.70 * s);
 
     let elbow_x = if t_pose_arms {
@@ -1019,8 +1217,13 @@ pub fn auto_detect_rig_with_params(
 
     let mut rig = RigProfile {
         facing_yaw_deg,
+        rot_x_deg,
+        rot_z_deg,
+        mirror_x,
+        offset_xyz,
         target_height: h,
         t_pose_arms,
+        arm_down_deg,
         use_gltf_skin: raw.has_gltf_skin,
         elbow_bend_deg: 24.0,
         knee_bend_deg: 42.0,
@@ -1155,25 +1358,21 @@ impl GlbPlayerModel {
     }
 
     pub fn from_raw_ex(raw: &GlbRawData, rig: RigProfile, has_legs: bool) -> Self {
-        let span = raw.bounds_max - raw.bounds_min;
-        let target_height = rig.target_height.clamp(1.0, 3.6);
-        let scale = target_height / span.y.max(0.001);
-        let center_x = (raw.bounds_min.x + raw.bounds_max.x) * 0.5;
-        let center_z = (raw.bounds_min.z + raw.bounds_max.z) * 0.5;
-        let facing_q = Quat::from_rotation_y(rig.facing_yaw_deg.to_radians());
+        let (oriented, _) = orient_raw_points(
+            raw,
+            rig.rot_x_deg,
+            rig.facing_yaw_deg,
+            rig.rot_z_deg,
+            rig.mirror_x,
+            rig.offset_xyz,
+            rig.target_height,
+        );
 
         let vertices = raw
             .vertices
             .iter()
-            .map(|rv| {
-                let centered = Vec3::new(
-                    (rv.pos.x - center_x) * scale,
-                    (rv.pos.y - raw.bounds_min.y) * scale,
-                    (rv.pos.z - center_z) * scale,
-                );
-                let np = facing_q * centered;
-                let nn = (facing_q * rv.normal).normalize_or(Vec3::Y);
-
+            .zip(oriented.into_iter())
+            .map(|(rv, (np, nn, _))| {
                 let (mut zone, mut parent_blend, mut blend) = if rig.use_gltf_skin {
                     if let Some((sz, sw)) = rv.skin_zone {
                         (sz, sw, sw)
@@ -1209,9 +1408,16 @@ impl GlbPlayerModel {
             })
             .collect();
 
+        let mut indices = raw.indices.clone();
+        if rig.mirror_x {
+            for tri in indices.chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+        }
+
         Self {
             vertices,
-            indices: raw.indices.clone(),
+            indices,
             texture_rgba: raw.texture_rgba.clone(),
             rig,
         }
@@ -1265,16 +1471,21 @@ impl GlbPlayerModel {
         let head = Quat::from_rotation_x(pose.pitch * 0.55)
             * Quat::from_rotation_z((pose.walk_phase * 0.5).sin() * 0.03 * amp);
 
-        let (r_arm, r_forearm, l_arm, l_forearm) = if self.rig.t_pose_arms {
+        let down_deg = self.rig.effective_arm_down_deg();
+        let (r_arm, r_forearm, l_arm, l_forearm) = if down_deg < 68.0 {
+            let apose_lift = down_deg.to_radians();
             let ra = Quat::from_rotation_y(1.56 + reload_arch * 0.26)
-                * Quat::from_rotation_z(-0.44 - pose.pitch * 0.45 - reload_arch * 0.25 + arm_bob);
+                * Quat::from_rotation_z(-0.44 - pose.pitch * 0.45 - reload_arch * 0.25 + arm_bob)
+                * Quat::from_rotation_z(apose_lift);
             let rf = Quat::from_rotation_y((elbow_base + reload_arch * 0.30).min(1.4));
             let la = if reloading {
                 Quat::from_rotation_y(-1.38 + reload_arch * 0.22)
                     * Quat::from_rotation_z(0.56 - l_swing * 0.45)
+                    * Quat::from_rotation_z(-apose_lift)
             } else {
                 Quat::from_rotation_y(-2.04)
                     * Quat::from_rotation_z(0.40 + pose.pitch * 0.40 - arm_bob)
+                    * Quat::from_rotation_z(-apose_lift)
             };
             let lf = Quat::from_rotation_y(
                 -(elbow_base * 1.15 + if reloading { reload_arch * 0.38 } else { 0.0 }).min(1.5),
@@ -1345,13 +1556,28 @@ impl GlbPlayerModel {
         pose: PlayerAnimPose,
         tex_idx: u32,
     ) {
+        self.push_animated_player_highlighted(verts, idx, feet_pos, yaw, pose, tex_idx, None, tex_idx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_animated_player_highlighted(
+        &self,
+        verts: &mut Vec<Vertex>,
+        idx: &mut Vec<u32>,
+        feet_pos: Vec3,
+        yaw: f32,
+        pose: PlayerAnimPose,
+        tex_idx: u32,
+        highlight_zone: Option<LimbZone>,
+        highlight_tex: u32,
+    ) {
         let walk_bob = if pose.bind_pose {
             0.0
         } else {
             pose.walk_phase.cos().abs() * 0.028 * pose.walk_amp
         };
         let rots = self.compute_limb_rotations(pose);
-        self.push_animated_with_rots(
+        self.push_animated_with_rots_ex(
             verts,
             idx,
             feet_pos,
@@ -1361,6 +1587,8 @@ impl GlbPlayerModel {
             walk_bob,
             Quat::IDENTITY,
             tex_idx,
+            highlight_zone,
+            highlight_tex,
         );
     }
 
@@ -1376,6 +1604,36 @@ impl GlbPlayerModel {
         walk_bob: f32,
         body_tilt: Quat,
         tex_idx: u32,
+    ) {
+        self.push_animated_with_rots_ex(
+            verts,
+            idx,
+            feet_pos,
+            yaw,
+            rots,
+            scale_y,
+            walk_bob,
+            body_tilt,
+            tex_idx,
+            None,
+            tex_idx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_animated_with_rots_ex(
+        &self,
+        verts: &mut Vec<Vertex>,
+        idx: &mut Vec<u32>,
+        feet_pos: Vec3,
+        yaw: f32,
+        rots: ComputedLimbRotations,
+        scale_y: f32,
+        walk_bob: f32,
+        body_tilt: Quat,
+        tex_idx: u32,
+        highlight_zone: Option<LimbZone>,
+        highlight_tex: u32,
     ) {
         let base_v = verts.len() as u32;
         let yaw_q = Quat::from_rotation_y(-yaw) * body_tilt;
@@ -1483,11 +1741,16 @@ impl GlbPlayerModel {
             local_p.y += walk_bob;
             let wp = feet_pos + yaw_q * local_p;
             let wn = (yaw_q * local_n).normalize_or(Vec3::Y);
+            let v_tex = if highlight_zone == Some(gv.zone) {
+                highlight_tex
+            } else {
+                tex_idx
+            };
             verts.push(Vertex {
                 position: wp.to_array(),
                 normal: wn.to_array(),
                 uv: gv.uv,
-                tex_index: tex_idx,
+                tex_index: v_tex,
             });
         }
 
@@ -1525,15 +1788,18 @@ impl GlbPlayerModel {
         let head_tip = neck + rots.head * Vec3::new(0.0, 0.36 * sy, 0.0);
         let posed_r_el = r_sh + rots.r_arm * (r_el - r_sh);
         let posed_l_el = l_sh + rots.l_arm * (l_el - l_sh);
-        let hand_vec_r = if self.rig.t_pose_arms {
-            Vec3::new(0.28, 0.0, 0.0)
+        let down_deg = self.rig.effective_arm_down_deg();
+        let (hand_vec_r, hand_vec_l) = if down_deg < 68.0 {
+            let a = down_deg.to_radians();
+            (
+                Vec3::new(0.28 * a.cos(), -0.28 * a.sin() * sy, 0.0),
+                Vec3::new(-0.28 * a.cos(), -0.28 * a.sin() * sy, 0.0),
+            )
         } else {
-            Vec3::new(0.0, -0.26 * sy, 0.0)
-        };
-        let hand_vec_l = if self.rig.t_pose_arms {
-            Vec3::new(-0.28, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, -0.26 * sy, 0.0)
+            (
+                Vec3::new(0.0, -0.26 * sy, 0.0),
+                Vec3::new(0.0, -0.26 * sy, 0.0),
+            )
         };
         let posed_r_hand = posed_r_el + (rots.r_arm * rots.r_forearm) * hand_vec_r;
         let posed_l_hand = posed_l_el + (rots.l_arm * rots.l_forearm) * hand_vec_l;
@@ -1870,12 +2136,27 @@ struct GltfTexture {
 #[serde(rename_all = "camelCase")]
 struct GltfMaterial {
     pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
+    extensions: Option<GltfMaterialExtensions>,
+}
+
+#[derive(Deserialize)]
+struct GltfMaterialExtensions {
+    #[serde(rename = "KHR_materials_pbrSpecularGlossiness")]
+    spec_gloss: Option<GltfSpecGloss>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfSpecGloss {
+    diffuse_texture: Option<GltfTextureInfo>,
+    diffuse_factor: Option<[f32; 4]>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GltfPbrMetallicRoughness {
     base_color_texture: Option<GltfTextureInfo>,
+    base_color_factor: Option<[f32; 4]>,
 }
 
 #[derive(Deserialize)]
@@ -1893,6 +2174,41 @@ fn prim_base_color_image(doc: &GltfDoc) -> Option<usize> {
                     }
                 }
             }
+        }
+        if let Some(ext) = &mat.extensions {
+            if let Some(sg) = &ext.spec_gloss {
+                if let Some(tex_info) = &sg.diffuse_texture {
+                    if let Some(tex) = doc.textures.get(tex_info.index) {
+                        if let Some(src) = tex.source {
+                            return Some(src);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn prim_solid_color_rgba(doc: &GltfDoc) -> Option<[u8; 4]> {
+    for mat in &doc.materials {
+        let factor = mat
+            .pbr_metallic_roughness
+            .as_ref()
+            .and_then(|p| p.base_color_factor)
+            .or_else(|| {
+                mat.extensions
+                    .as_ref()
+                    .and_then(|e| e.spec_gloss.as_ref())
+                    .and_then(|s| s.diffuse_factor)
+            });
+        if let Some(f) = factor {
+            return Some([
+                (f[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (f[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (f[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (f[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]);
         }
     }
     None
@@ -2767,5 +3083,89 @@ mod tests {
             r_shin_avg_z < -0.5 && l_shin_avg_z > 0.5,
             "expected opposite shin stride Z, got R={r_shin_avg_z}, L={l_shin_avg_z}"
         );
+    }
+
+    #[test]
+    fn auto_orients_zup_a_pose_character_and_reads_spec_gloss_texture() {
+        // Synthetic Z-up humanoid matching prohomocis.glb axes: height in +Z, arms slanted in +-Y, facing +X
+        let mut pts = Vec::new();
+        // Feet & legs (Z = 0.0..3.6, protruding forward in +X)
+        for &(y_s, x_toe) in &[(-0.7, 0.8), (0.7, 0.8), (-0.5, 0.0), (0.5, 0.0)] {
+            pts.push(Vec3::new(x_toe, y_s, 0.1));
+            pts.push(Vec3::new(-0.1, y_s, 1.8));
+            pts.push(Vec3::new(0.1, y_s, 3.5));
+        }
+        // Torso & head (Z = 3.6..7.7, nose at +X)
+        pts.push(Vec3::new(0.0, 0.0, 4.5));
+        pts.push(Vec3::new(-0.3, -0.4, 5.2));
+        pts.push(Vec3::new(0.3, 0.4, 5.2));
+        pts.push(Vec3::new(0.85, 0.0, 7.0));
+        pts.push(Vec3::new(0.0, 0.0, 7.7));
+        // Diagonal A-pose arms (|Y| = 1.2..3.2, sloping Z = 5.4 down to 3.8)
+        for side in [-1.0_f32, 1.0] {
+            pts.push(Vec3::new(0.1, side * 1.4, 5.4));
+            pts.push(Vec3::new(0.1, side * 2.3, 4.6));
+            pts.push(Vec3::new(0.1, side * 3.2, 3.8));
+        }
+
+        let mut bmin = Vec3::splat(f32::MAX);
+        let mut bmax = Vec3::splat(f32::MIN);
+        let mut raw_verts = Vec::with_capacity(pts.len());
+        let mut indices = Vec::new();
+        for (i, p) in pts.iter().enumerate() {
+            bmin = bmin.min(*p);
+            bmax = bmax.max(*p);
+            raw_verts.push(GlbRawVertex {
+                pos: *p,
+                normal: Vec3::X,
+                uv: [0.5, 0.5],
+                skin_zone: None,
+            });
+            if i >= 2 {
+                indices.extend_from_slice(&[0, (i - 1) as u32, i as u32]);
+            }
+        }
+        let raw = GlbRawData {
+            vertices: raw_verts,
+            indices,
+            texture_rgba: None,
+            has_gltf_skin: false,
+            bounds_min: bmin,
+            bounds_max: bmax,
+        };
+
+        let rig = auto_detect_rig(&raw, None);
+        assert_eq!(rig.rot_x_deg, -90.0);
+        assert_eq!(rig.facing_yaw_deg, 90.0);
+        assert!(rig.t_pose_arms);
+        assert!(
+            rig.arm_down_deg > 10.0 && rig.arm_down_deg < 65.0,
+            "expected A-pose arm_down_deg, got {}",
+            rig.arm_down_deg
+        );
+
+        let model = GlbPlayerModel::from_raw(&raw, rig);
+        let counts = model.limb_vertex_counts();
+        assert!(counts[LimbZone::Head.slot_index()] >= 1);
+        assert!(counts[LimbZone::RightArm.slot_index()] + counts[LimbZone::RightForearm.slot_index()] >= 2);
+        assert!(counts[LimbZone::LeftArm.slot_index()] + counts[LimbZone::LeftForearm.slot_index()] >= 2);
+        assert!(counts[LimbZone::RightLeg.slot_index()] + counts[LimbZone::RightShin.slot_index()] >= 1);
+        assert!(counts[LimbZone::LeftLeg.slot_index()] + counts[LimbZone::LeftShin.slot_index()] >= 1);
+
+        // Verify KHR_materials_pbrSpecularGlossiness diffuseTexture selection
+        let doc: GltfDoc = serde_json::from_str(
+            r#"{
+              "materials": [{
+                "extensions": {
+                  "KHR_materials_pbrSpecularGlossiness": {
+                    "diffuseTexture": { "index": 1 }
+                  }
+                }
+              }],
+              "textures": [{ "source": 0 }, { "source": 2 }]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(prim_base_color_image(&doc), Some(2));
     }
 }

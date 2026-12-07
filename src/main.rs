@@ -186,6 +186,8 @@ struct EngineApp {
     mp_error: Option<String>,
     mp_reload_queued: bool,
     mp_dash_queued: bool,
+    mp_chat_open: bool,
+    mp_chat_input: String,
 
     dither: bool,
     audio: AudioEngine,
@@ -304,6 +306,8 @@ impl EngineApp {
             mp_error: None,
             mp_reload_queued: false,
             mp_dash_queued: false,
+            mp_chat_open: false,
+            mp_chat_input: String::new(),
             level,
             editor: EditorState::default(),
             model_converter: ModelConverterState::default(),
@@ -431,6 +435,8 @@ impl EngineApp {
                 self.use_queued = false;
                 self.mp_reload_queued = false;
                 self.mp_dash_queued = false;
+                self.mp_chat_open = false;
+                self.mp_chat_input.clear();
                 self.accumulator = 0.0;
                 self.last_step_count = 0;
                 self.set_cursor_captured(true);
@@ -443,6 +449,8 @@ impl EngineApp {
 
     fn enter_mp_pause_mode(&mut self) {
         self.mode = AppMode::MultiplayerPause;
+        self.mp_chat_open = false;
+        self.mp_chat_input.clear();
         self.keys.clear();
         self.left_mouse_held = false;
         self.set_cursor_captured(false);
@@ -450,6 +458,8 @@ impl EngineApp {
 
     fn resume_mp_play_mode(&mut self) {
         self.mode = AppMode::MultiplayerPlay;
+        self.mp_chat_open = false;
+        self.mp_chat_input.clear();
         self.keys.clear();
         self.left_mouse_held = false;
         self.set_cursor_captured(true);
@@ -464,6 +474,8 @@ impl EngineApp {
         }
         self.mode = AppMode::MainMenu;
         self.menu_page = MainMenuPage::ServerBrowser;
+        self.mp_chat_open = false;
+        self.mp_chat_input.clear();
         self.keys.clear();
         self.left_mouse_held = false;
         self.right_mouse_held = false;
@@ -546,7 +558,7 @@ impl EngineApp {
                     self.audio.play_jump();
                 }
                 if ev.landed {
-                    self.audio.play_land(7.0);
+                    self.audio.play_land(ev.impact_speed);
                 }
                 if ev.player_hurt {
                     self.audio.play_hurt();
@@ -1109,7 +1121,7 @@ impl EngineApp {
                 self.step_game_physics(dt);
             }
             AppMode::MultiplayerPlay => {
-                self.step_mp_physics(dt, true);
+                self.step_mp_physics(dt, !self.mp_chat_open);
             }
             AppMode::MultiplayerPause => {
                 self.step_mp_physics(dt, false);
@@ -1205,7 +1217,16 @@ impl EngineApp {
                                 &self.level,
                             );
                         }
+                    } else if self.editor.face_drag.is_none()
+                        && self.editor.entity_drag.is_none()
+                        && self.editor.wall_drag.is_none()
+                    {
+                        self.editor.hover_hit = None;
+                        self.editor.hover_plane_point = None;
                     }
+                } else {
+                    self.editor.hover_hit = None;
+                    self.editor.hover_plane_point = None;
                 }
                 self.editor_camera.clone()
             }
@@ -1401,6 +1422,9 @@ impl EngineApp {
         let mut pending_cmd = EditorCommand::None;
         let mut pending_menu = MenuAction::None;
         let mut converter_back = false;
+        let mut chat_submit: Option<String> = None;
+        let mut chat_close = false;
+        let chat_open = self.mp_chat_open;
 
         let lights_snapshot = if in_mp_scene {
             self.mp_client
@@ -1480,7 +1504,10 @@ impl EngineApp {
                         );
                     } else if settings_from_mp_pause {
                         if let Some(mp) = &self.mp_client {
-                            draw_mp_hud(ctx, mp, self.play_yaw, fps, false);
+                            let mut dummy = String::new();
+                            let mut s = None;
+                            let mut c = false;
+                            draw_mp_hud(ctx, mp, self.play_yaw, fps, false, false, &mut dummy, &mut s, &mut c);
                         }
                     }
                     pending_menu = draw_settings_menu(ctx, &mut self.settings);
@@ -1542,13 +1569,26 @@ impl EngineApp {
                 }
                 AppMode::MultiplayerPlay => {
                     if let Some(mp) = &self.mp_client {
-                        draw_mp_hud(ctx, mp, self.play_yaw, fps, show_scores);
+                        draw_mp_hud(
+                            ctx,
+                            mp,
+                            self.play_yaw,
+                            fps,
+                            show_scores,
+                            chat_open,
+                            &mut self.mp_chat_input,
+                            &mut chat_submit,
+                            &mut chat_close,
+                        );
                     }
                     None
                 }
                 AppMode::MultiplayerPause => {
                     if let Some(mp) = &self.mp_client {
-                        draw_mp_hud(ctx, mp, self.play_yaw, fps, show_scores);
+                        let mut dummy = String::new();
+                        let mut s = None;
+                        let mut c = false;
+                        draw_mp_hud(ctx, mp, self.play_yaw, fps, show_scores, false, &mut dummy, &mut s, &mut c);
                     }
                     pending_menu = draw_mp_pause_menu(ctx, muted, host_net_info.as_ref());
                     None
@@ -1570,6 +1610,18 @@ impl EngineApp {
         }
         renderer.set_retro_resolution(retro_res);
         self.execute_editor_command(pending_cmd);
+        if let Some(msg) = chat_submit {
+            if let Some(mp) = &mut self.mp_client {
+                mp.send_chat(&msg);
+            }
+        }
+        if chat_close {
+            self.mp_chat_open = false;
+            self.mp_chat_input.clear();
+            if self.mode == AppMode::MultiplayerPlay {
+                self.set_cursor_captured(true);
+            }
+        }
         if self.editor.pending_focus {
             self.editor.pending_focus = false;
             self.editor
@@ -2447,6 +2499,10 @@ fn draw_mp_hud(
     _yaw: f32,
     fps: f32,
     show_scores: bool,
+    chat_open: bool,
+    chat_input: &mut String,
+    chat_submit: &mut Option<String>,
+    chat_close: &mut bool,
 ) {
     let screen = ctx.screen_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(
@@ -2635,7 +2691,7 @@ fn draw_mp_hud(
                             fps,
                         ),
                     );
-                    ui.small("LPM: Strzał | Tab: Tabela wyników | 1-4: Broń | R: Przeładuj | Shift/Q: Dash | Esc: Pauza");
+                    ui.small("LPM: Strzał | T: Czat | Tab: Tabela wyników | 1-4: Broń | R: Przeładuj | Shift/Q: Dash | Esc: Pauza");
                 });
         });
 
@@ -2663,6 +2719,98 @@ fn draw_mp_hud(
                         );
                     }
                 });
+            });
+    }
+
+    // Bottom-left MP Chat feed & input (T to open)
+    let visible_chat: Vec<&net::ChatLine> = if chat_open {
+        mp.chat_history.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect()
+    } else {
+        mp.chat_history
+            .iter()
+            .filter(|c| c.ttl > 0.0)
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
+    };
+    if chat_open || !visible_chat.is_empty() {
+        egui::Area::new(egui::Id::new("mp_chat_area"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -72.0))
+            .show(ctx, |ui| {
+                let bg_alpha = if chat_open { 205 } else { 125 };
+                let stroke = if chat_open {
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 195, 255))
+                } else {
+                    egui::Stroke::NONE
+                };
+                egui::Frame::none()
+                    .fill(egui::Color32::from_black_alpha(bg_alpha))
+                    .stroke(stroke)
+                    .inner_margin(8.0)
+                    .rounding(5.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(360.0);
+                        ui.set_max_width(480.0);
+                        if visible_chat.is_empty() && chat_open {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(145, 160, 180),
+                                "Brak wiadomości — wpisz tekst i naciśnij Enter",
+                            );
+                        } else {
+                            for line in visible_chat {
+                                let alpha = if chat_open {
+                                    255
+                                } else {
+                                    ((line.ttl / 1.2).clamp(0.0, 1.0) * 245.0) as u8
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if line.is_server {
+                                        ui.label(
+                                            egui::RichText::new(format!("[{}]:", line.sender))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(egui::Color32::from_rgba_unmultiplied(255, 210, 90, alpha)),
+                                        );
+                                    } else {
+                                        let rgb = net::player_color_rgb(line.color_idx.unwrap_or(1));
+                                        ui.label(
+                                            egui::RichText::new(format!("{}:", line.sender))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(egui::Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha)),
+                                        );
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(&line.text)
+                                            .size(13.5)
+                                            .color(egui::Color32::from_rgba_unmultiplied(235, 240, 248, alpha)),
+                                    );
+                                });
+                            }
+                        }
+                        if chat_open {
+                            ui.add_space(4.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(chat_input)
+                                    .char_limit(180)
+                                    .desired_width(450.0)
+                                    .hint_text("Napisz wiadomość... (Enter = wyślij, Esc = anuluj)"),
+                            );
+                            resp.request_focus();
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                let trimmed = chat_input.trim().to_string();
+                                if !trimmed.is_empty() {
+                                    *chat_submit = Some(trimmed);
+                                }
+                                *chat_close = true;
+                            }
+                        }
+                    });
             });
     }
 
@@ -3709,7 +3857,9 @@ impl ApplicationHandler for EngineApp {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.05,
                 };
                 if scroll_y.abs() > 0.01 {
-                    if matches!(self.mode, AppMode::Play | AppMode::MultiplayerPlay) {
+                    if matches!(self.mode, AppMode::Play | AppMode::MultiplayerPlay)
+                        && !(self.mode == AppMode::MultiplayerPlay && self.mp_chat_open)
+                    {
                         if self.mode == AppMode::Play {
                             self.game.weapon = self
                                 .game
@@ -3736,7 +3886,9 @@ impl ApplicationHandler for EngineApp {
             }
             WindowEvent::MouseInput { state, button, .. } => match self.mode {
                 AppMode::Play | AppMode::MultiplayerPlay => {
-                    if button == MouseButton::Left {
+                    if self.mode == AppMode::MultiplayerPlay && self.mp_chat_open {
+                        self.left_mouse_held = false;
+                    } else if button == MouseButton::Left {
                         self.left_mouse_held = state == ElementState::Pressed;
                     }
                 }
@@ -3826,7 +3978,7 @@ impl ApplicationHandler for EngineApp {
                                 .entity_drag
                                 .as_ref()
                                 .is_some_and(|d| d.modal);
-                        let typing = self.egui_ctx.wants_keyboard_input();
+                        let typing = self.egui_ctx.wants_keyboard_input() || self.mp_chat_open;
 
                         match code {
                             KeyCode::F5 => match self.mode {
@@ -3851,6 +4003,11 @@ impl ApplicationHandler for EngineApp {
                             KeyCode::Escape => match self.mode {
                                 AppMode::Play => self.enter_pause_mode(),
                                 AppMode::Pause => self.resume_play_mode(),
+                                AppMode::MultiplayerPlay if self.mp_chat_open => {
+                                    self.mp_chat_open = false;
+                                    self.mp_chat_input.clear();
+                                    self.set_cursor_captured(true);
+                                }
                                 AppMode::MultiplayerPlay => self.enter_mp_pause_mode(),
                                 AppMode::MultiplayerPause => self.resume_mp_play_mode(),
                                 AppMode::Settings => {
@@ -3874,11 +4031,20 @@ impl ApplicationHandler for EngineApp {
                                 }
                                 _ => {}
                             },
+                            KeyCode::KeyT
+                                if self.mode == AppMode::MultiplayerPlay && !ctrl_held && !typing =>
+                            {
+                                self.mp_chat_open = true;
+                                self.mp_chat_input.clear();
+                                self.keys.clear();
+                                self.left_mouse_held = false;
+                                self.set_cursor_captured(false);
+                            }
                             KeyCode::KeyE
                                 if matches!(
                                     self.mode,
                                     AppMode::Play | AppMode::MultiplayerPlay
-                                ) =>
+                                ) && !typing =>
                             {
                                 self.use_queued = true;
                             }
@@ -3922,7 +4088,7 @@ impl ApplicationHandler for EngineApp {
                                 if matches!(
                                     self.mode,
                                     AppMode::Play | AppMode::MultiplayerPlay
-                                ) =>
+                                ) && !typing =>
                             {
                                 let w = WeaponKind::Shotgun;
                                 if self.mode == AppMode::Play
@@ -3945,7 +4111,7 @@ impl ApplicationHandler for EngineApp {
                                 if matches!(
                                     self.mode,
                                     AppMode::Play | AppMode::MultiplayerPlay
-                                ) =>
+                                ) && !typing =>
                             {
                                 let w = WeaponKind::Nailgun;
                                 if self.mode == AppMode::Play
@@ -3968,7 +4134,7 @@ impl ApplicationHandler for EngineApp {
                                 if matches!(
                                     self.mode,
                                     AppMode::Play | AppMode::MultiplayerPlay
-                                ) =>
+                                ) && !typing =>
                             {
                                 let w = WeaponKind::RocketLauncher;
                                 if self.mode == AppMode::Play
@@ -3991,7 +4157,7 @@ impl ApplicationHandler for EngineApp {
                                 if matches!(
                                     self.mode,
                                     AppMode::Play | AppMode::MultiplayerPlay
-                                ) =>
+                                ) && !typing =>
                             {
                                 let w = WeaponKind::Railgun;
                                 if self.mode == AppMode::Play
@@ -4215,7 +4381,7 @@ impl ApplicationHandler for EngineApp {
                     self.play_pitch = (self.play_pitch - dy as f32 * sens).clamp(-1.54, 1.54);
                 }
                 AppMode::MultiplayerPlay
-                    if self.mp_client.as_ref().is_some_and(|c| c.alive) =>
+                    if !self.mp_chat_open && self.mp_client.as_ref().is_some_and(|c| c.alive) =>
                 {
                     self.play_yaw += dx as f32 * sens;
                     self.play_pitch = (self.play_pitch - dy as f32 * sens).clamp(-1.54, 1.54);

@@ -3,6 +3,8 @@ services:
     build: .
     container_name: giertka-arena-server
     restart: unless-stopped
+    stdin_open: true
+    tty: true
     ports:
       - "27960:27960/udp"
       - "27961:27961/tcp"

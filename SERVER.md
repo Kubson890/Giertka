@@ -29,6 +29,16 @@ docker compose up -d --build
 ```
 Pliki serwera (konfiguracja i wgrane mapy) zapisują się trwale w lokalnym katalogu `./server_data`.
 
+### Automatyczna aktualizacja serwera z GitHuba
+```bash
+chmod +x update_server.sh
+./update_server.sh
+```
+Skrypt pobiera najnowszą wersję z GitHuba (obsługuje zarówno `git pull`, jak i katalog wrzucony bez `.git`), zachowuje `./server_data` i przebudowuje/restartuje kontener Docker (lub natywną binarkę `giertka-server`).
+
+### Komendy czatu w konsoli serwera
+Po uruchomieniu serwera (lub podpięciu się przez `docker attach giertka-arena-server`) wpisanie tekstu i `Enter` wysyła komunikat na czat graczy jako `[SERWER]`. Dostępne też komendy: `say <tekst>`, `players`, `kick <id|nick>`, `map <plik.json>`, `help`.
+
 ### Zmienne środowiskowe
 | Zmienna | Domyślnie | Opis |
 |---|---|---|

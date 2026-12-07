@@ -141,12 +141,22 @@ impl ServerBrowser {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ChatLine {
+    pub sender: String,
+    pub text: String,
+    pub color_idx: Option<u8>,
+    pub is_server: bool,
+    pub ttl: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct MpAudioEvents {
     pub fired_weapon: Option<u8>,
     pub explosion: bool,
     pub jumped: bool,
     pub landed: bool,
+    pub impact_speed: f32,
     pub player_hurt: bool,
     pub picked_up: bool,
     pub kill_scored: bool,
@@ -240,6 +250,7 @@ pub struct MpClient {
     pub remote_anim: HashMap<u32, RemoteAnimState>,
     pub net_projectiles: Vec<NetProjectile>,
     pub kill_feed: VecDeque<(String, f32)>,
+    pub chat_history: VecDeque<ChatLine>,
     pub respawn_timer: f32,
     pub killed_by: String,
     pub alive: bool,
@@ -330,6 +341,7 @@ impl MpClient {
             remote_anim: HashMap::new(),
             net_projectiles: Vec::new(),
             kill_feed: VecDeque::new(),
+            chat_history: VecDeque::new(),
             respawn_timer: 0.0,
             killed_by: String::new(),
             alive: true,
@@ -353,6 +365,19 @@ impl MpClient {
         };
         client.send_join();
         Ok(client)
+    }
+
+    pub fn send_chat(&self, text: &str) {
+        let cleaned: String = text
+            .replace(['\r', '\n', '\0'], " ")
+            .trim()
+            .chars()
+            .take(180)
+            .collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        self.send(&ClientMsg::Chat { text: cleaned });
     }
 
     fn send(&self, msg: &ClientMsg) {
@@ -461,6 +486,11 @@ impl MpClient {
                 ki += 1;
             }
         }
+        for ch in &mut self.chat_history {
+            if ch.ttl > 0.0 {
+                ch.ttl = (ch.ttl - dt).max(0.0);
+            }
+        }
         let mut hi = 0;
         while hi < self.world.hud_feed.len() {
             self.world.hud_feed[hi].1 -= dt;
@@ -525,8 +555,9 @@ impl MpClient {
             if step_ev.jumped {
                 audio_ev.jumped = true;
             }
-            if step_ev.landed && !prev_grounded && step_ev.impact_speed > 3.5 {
+            if step_ev.landed && !prev_grounded {
                 audio_ev.landed = true;
+                audio_ev.impact_speed = step_ev.impact_speed;
             }
         }
 
@@ -1107,6 +1138,23 @@ impl MpClient {
                         }
                         NetEventKind::Announcement { text } => {
                             self.world.push_feed(text);
+                        }
+                        NetEventKind::Chat {
+                            sender,
+                            text,
+                            color_idx,
+                            is_server,
+                        } => {
+                            if self.chat_history.len() >= 32 {
+                                self.chat_history.pop_front();
+                            }
+                            self.chat_history.push_back(ChatLine {
+                                sender,
+                                text,
+                                color_idx,
+                                is_server,
+                                ttl: 11.0,
+                            });
                         }
                         NetEventKind::MapChanged {
                             map_hash,

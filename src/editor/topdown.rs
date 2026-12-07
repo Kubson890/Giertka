@@ -187,9 +187,222 @@ impl TopDownState {
         self.bounds_screen_rect(rect, plane, lo.to_array(), hi.to_array())
     }
 
+    /// Screen-space positions of a block's 4 mid-depth corners in `plane`:
+    /// `[0]=(min_u, min_v), [1]=(max_u, min_v), [2]=(max_u, max_v), [3]=(min_u, max_v)`.
+    fn rotated_plane_screen_corners(
+        &self,
+        rect: egui::Rect,
+        plane: OrthoPlane,
+        b: &Block,
+    ) -> [egui::Pos2; 4] {
+        let ua = plane.u_axis();
+        let va = plane.v_axis();
+        let wa = plane.w_axis();
+        let c = b.center();
+        let q = b.rotation_quat();
+        [
+            (b.min[ua], b.min[va]),
+            (b.max[ua], b.min[va]),
+            (b.max[ua], b.max[va]),
+            (b.min[ua], b.max[va]),
+        ]
+        .map(|(u, v)| {
+            let mut local = [0.0_f32; 3];
+            local[ua] = u;
+            local[va] = v;
+            local[wa] = c[wa];
+            let wp = if b.is_rotated() {
+                c + q * (glam::Vec3::from_array(local) - c)
+            } else {
+                glam::Vec3::from_array(local)
+            };
+            self.world3_to_screen(rect, plane, wp.to_array())
+        })
+    }
+
+    fn hit_test_rotated_edges(
+        &self,
+        rect: egui::Rect,
+        plane: OrthoPlane,
+        b: &Block,
+        pointer: egui::Pos2,
+    ) -> u8 {
+        const CORNER_OUTER_TOL: f32 = 16.0;
+        const EDGE_OUTER_TOL: f32 = 14.0;
+        const INNER_TOL_MAX: f32 = 8.0;
+
+        let [c00, c10, c11, c01] = self.rotated_plane_screen_corners(rect, plane, b);
+        // Compute outward signed distance & inner tolerance per edge: [MIN_U, MAX_U, MIN_V, MAX_V]
+        let edge_stats = |ea: egui::Pos2, eb: egui::Pos2, oa: egui::Pos2, ob: egui::Pos2| -> Option<(f32, f32)> {
+            let edge_vec = eb - ea;
+            let len = edge_vec.length();
+            if len < 1e-3 {
+                return None;
+            }
+            let t = edge_vec / len;
+            let edge_mid = ea.lerp(eb, 0.5);
+            let opp_mid = oa.lerp(ob, 0.5);
+            let mut n = egui::vec2(-t.y, t.x);
+            if (edge_mid - opp_mid).dot(n) < 0.0 {
+                n = -n;
+            }
+            let signed_out = (pointer - ea).dot(n);
+            let span_thick = (edge_mid - opp_mid).dot(n).abs();
+            let inner_tol = (span_thick * 0.30).clamp(2.5, INNER_TOL_MAX);
+            Some((signed_out, inner_tol))
+        };
+
+        let s_min_u = edge_stats(c00, c01, c10, c11);
+        let s_max_u = edge_stats(c10, c11, c00, c01);
+        let s_min_v = edge_stats(c00, c10, c01, c11);
+        let s_max_v = edge_stats(c01, c11, c00, c10);
+
+        let edge_ok = |st: Option<(f32, f32)>, outer_tol: f32| -> bool {
+            st.is_some_and(|(so, inner)| so <= outer_tol && so >= -inner)
+        };
+        let within_outer = |st: Option<(f32, f32)>, outer_tol: f32| -> bool {
+            st.is_some_and(|(so, _)| so <= outer_tol)
+        };
+
+        // 1. Prioritize enlarged corner grab zones
+        let corner_defs = [
+            (EDGE_MIN_U | EDGE_MIN_V, c00, s_min_u, s_min_v),
+            (EDGE_MAX_U | EDGE_MIN_V, c10, s_max_u, s_min_v),
+            (EDGE_MAX_U | EDGE_MAX_V, c11, s_max_u, s_max_v),
+            (EDGE_MIN_U | EDGE_MAX_V, c01, s_min_u, s_max_v),
+        ];
+        let mut best_corner: Option<(u8, f32)> = None;
+        for (cmask, pos, su, sv) in corner_defs {
+            if edge_ok(su, CORNER_OUTER_TOL)
+                && edge_ok(sv, CORNER_OUTER_TOL)
+                && pointer.distance(pos) <= CORNER_OUTER_TOL * 1.6
+            {
+                let d = pointer.distance(pos);
+                if best_corner.is_none_or(|(_, bd)| d < bd) {
+                    best_corner = Some((cmask, d));
+                }
+            }
+        }
+        if let Some((cmask, _)) = best_corner {
+            return cmask;
+        }
+
+        // 2. Fallback to rotated edge zones when pointer spans between opposite edges
+        if !(within_outer(s_min_u, EDGE_OUTER_TOL)
+            && within_outer(s_max_u, EDGE_OUTER_TOL)
+            && within_outer(s_min_v, EDGE_OUTER_TOL)
+            && within_outer(s_max_v, EDGE_OUTER_TOL))
+        {
+            return 0;
+        }
+
+        let mut mask = 0;
+        let min_u_hit = edge_ok(s_min_u, EDGE_OUTER_TOL);
+        let max_u_hit = edge_ok(s_max_u, EDGE_OUTER_TOL);
+        if min_u_hit
+            && (!max_u_hit
+                || s_min_u.map_or(f32::MAX, |v| v.0.abs())
+                    <= s_max_u.map_or(f32::MAX, |v| v.0.abs()))
+        {
+            mask |= EDGE_MIN_U;
+        } else if max_u_hit {
+            mask |= EDGE_MAX_U;
+        }
+
+        let min_v_hit = edge_ok(s_min_v, EDGE_OUTER_TOL);
+        let max_v_hit = edge_ok(s_max_v, EDGE_OUTER_TOL);
+        if min_v_hit
+            && (!max_v_hit
+                || s_min_v.map_or(f32::MAX, |v| v.0.abs())
+                    <= s_max_v.map_or(f32::MAX, |v| v.0.abs()))
+        {
+            mask |= EDGE_MIN_V;
+        } else if max_v_hit {
+            mask |= EDGE_MAX_V;
+        }
+        mask
+    }
+
+    pub fn stretch_block_bounds(
+        b: &Block,
+        plane: OrthoPlane,
+        mask: u8,
+        orig_min: [f32; 3],
+        orig_max: [f32; 3],
+        world_uv: [f32; 2],
+        min_size: f32,
+        grid_step: f32,
+    ) -> ([f32; 3], [f32; 3]) {
+        let ua = plane.u_axis();
+        let va = plane.v_axis();
+        let snap = |v: f32| -> f32 {
+            let s = grid_step.max(0.125);
+            (v / s).round() * s
+        };
+        if !b.is_rotated() {
+            let mut nmin = orig_min;
+            let mut nmax = orig_max;
+            if mask & EDGE_MIN_U != 0 {
+                nmin[ua] = snap(world_uv[0]).min(orig_max[ua] - min_size);
+            }
+            if mask & EDGE_MAX_U != 0 {
+                nmax[ua] = snap(world_uv[0]).max(orig_min[ua] + min_size);
+            }
+            if mask & EDGE_MIN_V != 0 {
+                nmin[va] = snap(world_uv[1]).min(orig_max[va] - min_size);
+            }
+            if mask & EDGE_MAX_V != 0 {
+                nmax[va] = snap(world_uv[1]).max(orig_min[va] + min_size);
+            }
+            return (nmin, nmax);
+        }
+
+        let orig_min_v = glam::Vec3::from_array(orig_min);
+        let orig_max_v = glam::Vec3::from_array(orig_max);
+        let c0 = (orig_min_v + orig_max_v) * 0.5;
+        let q = b.rotation_quat();
+
+        let mut world_pt = c0;
+        world_pt[ua] = world_uv[0];
+        world_pt[va] = world_uv[1];
+        let local_pt = c0 + q.inverse() * (world_pt - c0);
+
+        let mut local_nmin = orig_min;
+        let mut local_nmax = orig_max;
+        if mask & EDGE_MIN_U != 0 {
+            let target = orig_min[ua] + snap(local_pt[ua] - orig_min[ua]);
+            local_nmin[ua] = target.min(orig_max[ua] - min_size);
+        }
+        if mask & EDGE_MAX_U != 0 {
+            let target = orig_max[ua] + snap(local_pt[ua] - orig_max[ua]);
+            local_nmax[ua] = target.max(orig_min[ua] + min_size);
+        }
+        if mask & EDGE_MIN_V != 0 {
+            let target = orig_min[va] + snap(local_pt[va] - orig_min[va]);
+            local_nmin[va] = target.min(orig_max[va] - min_size);
+        }
+        if mask & EDGE_MAX_V != 0 {
+            let target = orig_max[va] + snap(local_pt[va] - orig_max[va]);
+            local_nmax[va] = target.max(orig_min[va] + min_size);
+        }
+        if local_nmin == orig_min && local_nmax == orig_max {
+            return (orig_min, orig_max);
+        }
+
+        let nmin_v = glam::Vec3::from_array(local_nmin);
+        let nmax_v = glam::Vec3::from_array(local_nmax);
+        let local_center_shift = ((nmin_v + nmax_v) - (orig_min_v + orig_max_v)) * 0.5;
+        let new_half = (nmax_v - nmin_v) * 0.5;
+        let new_center = c0 + q * local_center_shift;
+        (
+            (new_center - new_half).to_array(),
+            (new_center + new_half).to_array(),
+        )
+    }
+
     fn hit_test_edges(&self, rect: egui::Rect, plane: OrthoPlane, b: &Block, pointer: egui::Pos2) -> u8 {
         if b.is_rotated() {
-            return 0;
+            return self.hit_test_rotated_edges(rect, plane, b, pointer);
         }
         let p_lo = self.world3_to_screen(rect, plane, b.min);
         let p_hi = self.world3_to_screen(rect, plane, b.max);
@@ -630,19 +843,15 @@ pub fn draw_ortho_canvas(
         }
 
         // Show handle squares & slightly expanded corner grab areas on selected block
-        if is_selected && !b.is_rotated() {
+        if is_selected {
             let handle_col = egui::Color32::from_rgb(255, 235, 80);
             let handle_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 28, 12));
             let grab_halo = egui::Stroke::new(
                 1.0_f32,
                 egui::Color32::from_rgba_unmultiplied(255, 225, 90, 85),
             );
-            let corner_pts = [
-                br_rect.left_top(),
-                br_rect.right_top(),
-                br_rect.right_bottom(),
-                br_rect.left_bottom(),
-            ];
+            let [c00, c10, c11, c01] = topdown.rotated_plane_screen_corners(rect, plane, b);
+            let corner_pts = [c00, c10, c11, c01];
             for pt in corner_pts {
                 painter.rect_stroke(
                     egui::Rect::from_center_size(pt, egui::vec2(18.0, 18.0)),
@@ -654,10 +863,10 @@ pub fn draw_ortho_canvas(
                 painter.rect_stroke(box_r, 1.5, handle_stroke);
             }
             let mid_pts = [
-                egui::pos2(br_rect.center().x, br_rect.min.y),
-                egui::pos2(br_rect.center().x, br_rect.max.y),
-                egui::pos2(br_rect.min.x, br_rect.center().y),
-                egui::pos2(br_rect.max.x, br_rect.center().y),
+                c00.lerp(c01, 0.5),
+                c10.lerp(c11, 0.5),
+                c00.lerp(c10, 0.5),
+                c01.lerp(c11, 0.5),
             ];
             for pt in mid_pts {
                 let box_r = egui::Rect::from_center_size(pt, egui::vec2(7.5, 7.5));
@@ -919,29 +1128,30 @@ pub fn draw_ortho_canvas(
             if let Some(b) = level.get_block(sel_id) {
                 let mask = topdown.hit_test_edges(rect, plane, b, ptr);
                 if mask != 0 {
-                    let p_lo = topdown.world3_to_screen(rect, plane, b.min);
-                    let p_hi = topdown.world3_to_screen(rect, plane, b.max);
-                    let r = egui::Rect::from_two_pos(p_lo, p_hi);
+                    let [c00, c10, c11, c01] = topdown.rotated_plane_screen_corners(rect, plane, b);
                     let hl_col = egui::Color32::from_rgb(80, 235, 255);
                     let hl = egui::Stroke::new(3.5_f32, hl_col);
                     if mask & EDGE_MIN_U != 0 {
-                        painter.line_segment([egui::pos2(p_lo.x, r.min.y), egui::pos2(p_lo.x, r.max.y)], hl);
+                        painter.line_segment([c00, c01], hl);
                     }
                     if mask & EDGE_MAX_U != 0 {
-                        painter.line_segment([egui::pos2(p_hi.x, r.min.y), egui::pos2(p_hi.x, r.max.y)], hl);
+                        painter.line_segment([c10, c11], hl);
                     }
                     if mask & EDGE_MIN_V != 0 {
-                        painter.line_segment([egui::pos2(r.min.x, p_lo.y), egui::pos2(r.max.x, p_lo.y)], hl);
+                        painter.line_segment([c00, c10], hl);
                     }
                     if mask & EDGE_MAX_V != 0 {
-                        painter.line_segment([egui::pos2(r.min.x, p_hi.y), egui::pos2(r.max.x, p_hi.y)], hl);
+                        painter.line_segment([c01, c11], hl);
                     }
                     let u_hit = (mask & (EDGE_MIN_U | EDGE_MAX_U)) != 0;
                     let v_hit = (mask & (EDGE_MIN_V | EDGE_MAX_V)) != 0;
                     if u_hit && v_hit {
-                        let cx = if mask & EDGE_MIN_U != 0 { p_lo.x } else { p_hi.x };
-                        let cy = if mask & EDGE_MIN_V != 0 { p_lo.y } else { p_hi.y };
-                        let corner = egui::pos2(cx, cy);
+                        let corner = match (mask & EDGE_MAX_U != 0, mask & EDGE_MAX_V != 0) {
+                            (false, false) => c00,
+                            (true, false) => c10,
+                            (true, true) => c11,
+                            (false, true) => c01,
+                        };
                         painter.rect_filled(
                             egui::Rect::from_center_size(corner, egui::vec2(13.0, 13.0)),
                             2.0,
@@ -952,17 +1162,35 @@ pub fn draw_ortho_canvas(
                             3.0,
                             egui::Stroke::new(1.5_f32, hl_col),
                         );
-                        let is_top_left_or_bot_right = ((cx - r.min.x).abs() < 1.0 && (cy - r.min.y).abs() < 1.0)
-                            || ((cx - r.max.x).abs() < 1.0 && (cy - r.max.y).abs() < 1.0);
-                        ui.ctx().set_cursor_icon(if is_top_left_or_bot_right {
+                        let center = egui::pos2((c00.x + c11.x) * 0.5, (c00.y + c11.y) * 0.5);
+                        let dir = corner - center;
+                        ui.ctx().set_cursor_icon(if dir.x * dir.y >= 0.0 {
                             egui::CursorIcon::ResizeNwSe
                         } else {
                             egui::CursorIcon::ResizeNeSw
                         });
                     } else if u_hit {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        let outward = if mask & EDGE_MIN_U != 0 {
+                            c00.lerp(c01, 0.5) - c10.lerp(c11, 0.5)
+                        } else {
+                            c10.lerp(c11, 0.5) - c00.lerp(c01, 0.5)
+                        };
+                        ui.ctx().set_cursor_icon(if outward.x.abs() >= outward.y.abs() {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::ResizeVertical
+                        });
                     } else if v_hit {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                        let outward = if mask & EDGE_MIN_V != 0 {
+                            c00.lerp(c10, 0.5) - c01.lerp(c11, 0.5)
+                        } else {
+                            c01.lerp(c11, 0.5) - c00.lerp(c10, 0.5)
+                        };
+                        ui.ctx().set_cursor_icon(if outward.x.abs() >= outward.y.abs() {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::ResizeVertical
+                        });
                     }
                 }
             }
@@ -1087,29 +1315,25 @@ pub fn draw_ortho_canvas(
                         create_preview = Some((u0, v0, u1, v1));
                     }
                     TopDownDrag::StretchEdges {
+                        plane: drag_plane,
                         block_id,
                         mask,
                         orig_min,
                         orig_max,
                         snapshot,
                         undo_pushed,
-                        ..
                     } => {
                         if let Some(b) = level.get_block_mut(*block_id) {
-                            let mut nmin = *orig_min;
-                            let mut nmax = *orig_max;
-                            if *mask & EDGE_MIN_U != 0 {
-                                nmin[ua] = editor.snap_round(world_uv[0]).min(orig_max[ua] - min_size);
-                            }
-                            if *mask & EDGE_MAX_U != 0 {
-                                nmax[ua] = editor.snap_round(world_uv[0]).max(orig_min[ua] + min_size);
-                            }
-                            if *mask & EDGE_MIN_V != 0 {
-                                nmin[va] = editor.snap_round(world_uv[1]).min(orig_max[va] - min_size);
-                            }
-                            if *mask & EDGE_MAX_V != 0 {
-                                nmax[va] = editor.snap_round(world_uv[1]).max(orig_min[va] + min_size);
-                            }
+                            let (nmin, nmax) = TopDownState::stretch_block_bounds(
+                                b,
+                                *drag_plane,
+                                *mask,
+                                *orig_min,
+                                *orig_max,
+                                world_uv,
+                                min_size,
+                                editor.grid_step,
+                            );
                             if nmin != b.min || nmax != b.max {
                                 if !*undo_pushed {
                                     editor.push_undo(snapshot);
@@ -1604,5 +1828,62 @@ mod tests {
             state.hit_test_edges(rect, OrthoPlane::TopXZ, &block, scr.center()),
             0
         );
+    }
+
+    #[test]
+    fn rotated_block_edge_hit_test_and_stretch_preserve_rotation_and_anchor() {
+        let state = TopDownState::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut block = Block::new(2, [0.0, 0.0, -0.5], [4.0, 2.0, 0.5], 0, 0, 0);
+        block.rotation_deg = [0.0, 45.0, 0.0];
+
+        let [_c00, c10, c11, _c01] = state.rotated_plane_screen_corners(rect, OrthoPlane::TopXZ, &block);
+        let max_u_mid = c10.lerp(c11, 0.5);
+        assert_eq!(
+            state.hit_test_edges(rect, OrthoPlane::TopXZ, &block, max_u_mid),
+            EDGE_MAX_U
+        );
+        assert_eq!(
+            state.hit_test_edges(rect, OrthoPlane::TopXZ, &block, c10),
+            EDGE_MAX_U | EDGE_MIN_V
+        );
+        assert_eq!(
+            state.hit_test_edges(rect, OrthoPlane::TopXZ, &block, state.world3_to_screen(rect, OrthoPlane::TopXZ, block.center().to_array())),
+            0
+        );
+
+        // Anchor world positions of the opposite (MIN_U) rotated face corners before stretching
+        let c0 = block.center();
+        let q = block.rotation_quat();
+        let half0 = (block.max_vec() - block.min_vec()) * 0.5;
+        let anchor_a = c0 + q * glam::Vec3::new(-half0.x, 0.0, -half0.z);
+        let anchor_b = c0 + q * glam::Vec3::new(-half0.x, 0.0, half0.z);
+
+        // Pull MAX_U outward by +2.0m along rotated +X
+        let pull_world = c0 + q * glam::Vec3::new(half0.x + 2.0, 0.0, 0.0);
+        let (nmin, nmax) = TopDownState::stretch_block_bounds(
+            &block,
+            OrthoPlane::TopXZ,
+            EDGE_MAX_U,
+            block.min,
+            block.max,
+            [pull_world.x, pull_world.z],
+            0.25,
+            1.0,
+        );
+        let mut stretched = block.clone();
+        stretched.apply_bounds(nmin, nmax);
+
+        assert_eq!(stretched.rotation_deg, [0.0, 45.0, 0.0]);
+        assert!((stretched.max[0] - stretched.min[0] - 6.0).abs() < 1e-4);
+        assert!((stretched.max[2] - stretched.min[2] - 1.0).abs() < 1e-4);
+
+        let c1 = stretched.center();
+        let q1 = stretched.rotation_quat();
+        let half1 = (stretched.max_vec() - stretched.min_vec()) * 0.5;
+        let new_anchor_a = c1 + q1 * glam::Vec3::new(-half1.x, 0.0, -half1.z);
+        let new_anchor_b = c1 + q1 * glam::Vec3::new(-half1.x, 0.0, half1.z);
+        assert!(new_anchor_a.distance(anchor_a) < 1e-4);
+        assert!(new_anchor_b.distance(anchor_b) < 1e-4);
     }
 }

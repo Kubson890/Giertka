@@ -582,6 +582,51 @@ impl ArenaServer {
         ))
     }
 
+    pub fn broadcast_chat(
+        &mut self,
+        sender: &str,
+        text: &str,
+        color_idx: Option<u8>,
+        is_server: bool,
+    ) -> bool {
+        let cleaned: String = text
+            .replace(['\r', '\n', '\0'], " ")
+            .trim()
+            .chars()
+            .take(180)
+            .collect();
+        if cleaned.is_empty() {
+            return false;
+        }
+        let sender_clean: String = sender
+            .replace(['\r', '\n', '\0'], " ")
+            .trim()
+            .chars()
+            .take(28)
+            .collect();
+        let sender_final = if sender_clean.is_empty() {
+            if is_server {
+                "SERWER".to_string()
+            } else {
+                "Gracz".to_string()
+            }
+        } else {
+            sender_clean
+        };
+        if is_server {
+            self.log_line(format!("[{sender_final}]: {cleaned}"));
+        } else {
+            self.log_line(format!("[CZAT] {sender_final}: {cleaned}"));
+        }
+        self.push_event(NetEventKind::Chat {
+            sender: sender_final,
+            text: cleaned,
+            color_idx,
+            is_server,
+        });
+        true
+    }
+
     pub fn server_info(&self) -> ServerInfo {
         ServerInfo {
             protocol: PROTOCOL_VERSION,
@@ -901,6 +946,18 @@ impl ArenaServer {
                         sp.last_heard_secs = self.server_time;
                         if inp.seq >= sp.last_input.seq || sp.last_input.seq - inp.seq > 10_000 {
                             sp.last_input = inp;
+                        }
+                    }
+                }
+            }
+            ClientMsg::Chat { text } => {
+                if let Some(&pid) = self.addr_to_id.get(&addr) {
+                    if let Some((sender, color_idx)) = self.players.get_mut(&pid).map(|sp| {
+                        sp.last_heard_secs = self.server_time;
+                        (sp.name.clone(), sp.color_idx)
+                    }) {
+                        if self.broadcast_chat(&sender, &text, Some(color_idx), false) {
+                            println!("[CZAT] {sender}: {}", text.replace(['\r', '\n', '\0'], " ").trim());
                         }
                     }
                 }

@@ -1,37 +1,64 @@
-//! Layered procedural 22050 Hz retro Quake-style sound effects via `rodio`.
+//! Quake Sound Bulb WAV/PAK sound loader with layered procedural 22050 Hz synth fallbacks via `rodio`.
 
+use flate2::read::DeflateDecoder;
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamHandle};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SAMPLE_RATE: u32 = 22_050;
+const SOUNDS_DIR: &str = "assets/sounds";
+/// Minimum downward impact speed (m/s) required to play the heavy/pain fall sound
+/// (normal flat-ground jump lands around ~8.2 m/s and stays silent).
+pub const HIGH_FALL_IMPACT_SPEED: f32 = 10.8;
+
+#[derive(Clone)]
+struct SoundClip {
+    sample_rate: u32,
+    samples: Vec<f32>,
+}
+
+impl SoundClip {
+    fn from_synth(samples: Vec<f32>) -> Self {
+        Self {
+            sample_rate: SAMPLE_RATE,
+            samples,
+        }
+    }
+}
 
 pub struct AudioEngine {
     _stream: Option<OutputStream>,
     handle: Option<OutputStreamHandle>,
     pub muted: bool,
     pub master_volume: f32,
-    step_samples: Vec<f32>,
-    jump_samples: Vec<f32>,
-    land_samples: Vec<f32>,
-    slide_samples: Vec<f32>,
-    shotgun_samples: Vec<f32>,
-    nailgun_samples: Vec<f32>,
-    hit_samples: Vec<f32>,
-    hurt_samples: Vec<f32>,
-    door_samples: Vec<f32>,
-    pickup_samples: Vec<f32>,
-    rocket_samples: Vec<f32>,
-    explosion_samples: Vec<f32>,
-    enemy_alert_samples: Vec<f32>,
-    enemy_death_samples: Vec<f32>,
-    portal_samples: Vec<f32>,
-    jump_pad_samples: Vec<f32>,
-    reload_samples: Vec<f32>,
-    dry_fire_samples: Vec<f32>,
-    railgun_samples: Vec<f32>,
-    powerup_samples: Vec<f32>,
-    splash_samples: Vec<f32>,
-    secret_samples: Vec<f32>,
+    rr_counter: AtomicUsize,
+    step_clips: Vec<SoundClip>,
+    jump_clips: Vec<SoundClip>,
+    land_soft_clips: Vec<SoundClip>,
+    land_heavy_clips: Vec<SoundClip>,
+    slide_clips: Vec<SoundClip>,
+    shotgun_clips: Vec<SoundClip>,
+    nailgun_clips: Vec<SoundClip>,
+    hit_clips: Vec<SoundClip>,
+    hurt_clips: Vec<SoundClip>,
+    door_clips: Vec<SoundClip>,
+    pickup_clips: Vec<SoundClip>,
+    rocket_clips: Vec<SoundClip>,
+    explosion_clips: Vec<SoundClip>,
+    enemy_alert_clips: Vec<SoundClip>,
+    enemy_death_clips: Vec<SoundClip>,
+    portal_clips: Vec<SoundClip>,
+    jump_pad_clips: Vec<SoundClip>,
+    reload_clips: Vec<SoundClip>,
+    dry_fire_clips: Vec<SoundClip>,
+    railgun_clips: Vec<SoundClip>,
+    powerup_clips: Vec<SoundClip>,
+    splash_clips: Vec<SoundClip>,
+    secret_clips: Vec<SoundClip>,
 }
 
 impl AudioEngine {
@@ -43,138 +70,562 @@ impl AudioEngine {
                 (None, None)
             }
         };
+        Self::with_backend(_stream, handle, Path::new(SOUNDS_DIR))
+    }
 
-        Self {
-            _stream,
+    fn with_backend(
+        stream: Option<OutputStream>,
+        handle: Option<OutputStreamHandle>,
+        sounds_dir: &Path,
+    ) -> Self {
+        let bank = SoundBank::load_from_dir(sounds_dir);
+        let pick = |candidates: &[(&str, &str)], fallback: fn() -> Vec<f32>| -> Vec<SoundClip> {
+            let found = bank.collect_clips(candidates);
+            if found.is_empty() {
+                vec![SoundClip::from_synth(fallback())]
+            } else {
+                found
+            }
+        };
+
+        let engine = Self {
+            _stream: stream,
             handle,
             muted: false,
             master_volume: 1.0,
-            step_samples: synth_step(),
-            jump_samples: synth_jump(),
-            land_samples: synth_land(),
-            slide_samples: synth_slide(),
-            shotgun_samples: synth_shotgun(),
-            nailgun_samples: synth_nailgun(),
-            hit_samples: synth_hit(),
-            hurt_samples: synth_hurt(),
-            door_samples: synth_door(),
-            pickup_samples: synth_pickup(),
-            rocket_samples: synth_rocket(),
-            explosion_samples: synth_explosion(),
-            enemy_alert_samples: synth_enemy_alert(),
-            enemy_death_samples: synth_enemy_death(),
-            portal_samples: synth_portal(),
-            jump_pad_samples: synth_jump_pad(),
-            reload_samples: synth_reload(),
-            dry_fire_samples: synth_dry_fire(),
-            railgun_samples: synth_railgun(),
-            powerup_samples: synth_powerup(),
-            splash_samples: synth_splash(),
-            secret_samples: synth_secret(),
-        }
+            rr_counter: AtomicUsize::new(0),
+            step_clips: pick(
+                &[
+                    ("hipnotic", "sound/misc/foot1.wav"),
+                    ("hipnotic", "sound/misc/foot2.wav"),
+                    ("hipnotic", "sound/misc/foot3.wav"),
+                    ("hipnotic", "sound/misc/foot4.wav"),
+                    ("hipnotic", "sound/misc/foot5.wav"),
+                    ("hipnotic", "sound/misc/foot6.wav"),
+                    ("hipnotic", "sound/misc/foot7.wav"),
+                ],
+                synth_step,
+            ),
+            jump_clips: pick(&[("id1", "sound/player/plyrjmp8.wav")], synth_jump),
+            land_soft_clips: pick(&[("id1", "sound/player/land.wav")], synth_land),
+            land_heavy_clips: pick(&[("id1", "sound/player/land2.wav")], synth_land),
+            slide_clips: pick(
+                &[
+                    ("id1", "sound/demon/dland2.wav"),
+                    ("hipnotic", "sound/misc/rockthud.wav"),
+                ],
+                synth_slide,
+            ),
+            shotgun_clips: pick(&[("id1", "sound/weapons/guncock.wav")], synth_shotgun),
+            nailgun_clips: pick(&[("id1", "sound/weapons/rocket1i.wav")], synth_nailgun),
+            hit_clips: pick(&[("id1", "sound/player/axhit2.wav")], synth_hit),
+            hurt_clips: pick(
+                &[
+                    ("id1", "sound/player/pain1.wav"),
+                    ("id1", "sound/player/pain2.wav"),
+                    ("id1", "sound/player/pain3.wav"),
+                    ("id1", "sound/player/pain4.wav"),
+                    ("id1", "sound/player/pain5.wav"),
+                    ("id1", "sound/player/pain6.wav"),
+                ],
+                synth_hurt,
+            ),
+            door_clips: pick(
+                &[
+                    ("id1", "sound/doors/stndr1.wav"),
+                    ("id1", "sound/doors/doormv1.wav"),
+                    ("id1", "sound/doors/airdoor1.wav"),
+                ],
+                synth_door,
+            ),
+            pickup_clips: pick(
+                &[
+                    ("id1", "sound/items/health1.wav"),
+                    ("id1", "sound/items/armor1.wav"),
+                    ("id1", "sound/weapons/pkup.wav"),
+                    ("id1", "sound/items/itembk2.wav"),
+                ],
+                synth_pickup,
+            ),
+            rocket_clips: pick(&[("id1", "sound/weapons/sgun1.wav")], synth_rocket),
+            explosion_clips: pick(&[("id1", "sound/weapons/r_exp3.wav")], synth_explosion),
+            enemy_alert_clips: pick(
+                &[
+                    ("id1", "sound/soldier/sight1.wav"),
+                    ("id1", "sound/enforcer/sight1.wav"),
+                    ("id1", "sound/enforcer/sight2.wav"),
+                    ("id1", "sound/enforcer/sight3.wav"),
+                    ("id1", "sound/enforcer/sight4.wav"),
+                    ("id1", "sound/knight/ksight.wav"),
+                    ("id1", "sound/demon/sight1.wav"),
+                    ("id1", "sound/ogre/ogwake.wav"),
+                ],
+                synth_enemy_alert,
+            ),
+            enemy_death_clips: pick(
+                &[
+                    ("id1", "sound/soldier/death1.wav"),
+                    ("id1", "sound/enforcer/death1.wav"),
+                    ("id1", "sound/knight/kdeath.wav"),
+                    ("id1", "sound/demon/ddeath.wav"),
+                    ("id1", "sound/ogre/ogdth.wav"),
+                ],
+                synth_enemy_death,
+            ),
+            portal_clips: pick(
+                &[
+                    ("id1", "sound/misc/r_tele1.wav"),
+                    ("id1", "sound/misc/r_tele2.wav"),
+                    ("id1", "sound/misc/r_tele3.wav"),
+                    ("id1", "sound/misc/r_tele4.wav"),
+                    ("id1", "sound/misc/r_tele5.wav"),
+                ],
+                synth_portal,
+            ),
+            jump_pad_clips: pick(
+                &[
+                    ("hipnotic", "sound/hipitems/empathy.wav"),
+                    ("id1", "sound/misc/trigger1.wav"),
+                ],
+                synth_jump_pad,
+            ),
+            reload_clips: pick(&[("id1", "sound/weapons/lock4.wav")], synth_reload),
+            dry_fire_clips: pick(
+                &[
+                    ("hipnotic", "sound/misc/click.wav"),
+                    ("id1", "sound/misc/menu3.wav"),
+                ],
+                synth_dry_fire,
+            ),
+            railgun_clips: pick(
+                &[
+                    ("hipnotic", "sound/hipweap/laserg.wav"),
+                    ("id1", "sound/weapons/lstart.wav"),
+                ],
+                synth_railgun,
+            ),
+            powerup_clips: pick(
+                &[
+                    ("id1", "sound/items/damage.wav"),
+                    ("id1", "sound/items/protect.wav"),
+                    ("id1", "sound/items/inv1.wav"),
+                ],
+                synth_powerup,
+            ),
+            splash_clips: pick(
+                &[
+                    ("id1", "sound/player/inh2o.wav"),
+                    ("id1", "sound/misc/h2ohit1.wav"),
+                    ("id1", "sound/misc/water1.wav"),
+                    ("id1", "sound/misc/water2.wav"),
+                ],
+                synth_splash,
+            ),
+            secret_clips: pick(&[("id1", "sound/misc/secret.wav")], synth_secret),
+        };
+
+        log::info!(
+            "SoundBank loaded {} WAV entries from {}",
+            bank.entry_count(),
+            sounds_dir.display()
+        );
+        engine
     }
 
-    fn play_buf(&self, samples: &[f32], volume: f32) {
-        if self.muted || self.master_volume <= 0.005 {
+    fn play_variant(&self, clips: &[SoundClip], volume: f32) {
+        if self.muted || self.master_volume <= 0.005 || clips.is_empty() {
             return;
         }
         let Some(handle) = &self.handle else {
             return;
         };
+        let idx = self.rr_counter.fetch_add(1, Ordering::Relaxed) % clips.len();
+        let clip = &clips[idx];
         let vol = volume * self.master_volume.clamp(0.0, 1.5);
-        let scaled: Vec<f32> = samples.iter().map(|s| (s * vol).clamp(-0.95, 0.95)).collect();
-        let src = SamplesBuffer::new(1, SAMPLE_RATE, scaled);
+        let scaled: Vec<f32> = clip
+            .samples
+            .iter()
+            .map(|s| (s * vol).clamp(-0.95, 0.95))
+            .collect();
+        let src = SamplesBuffer::new(1, clip.sample_rate, scaled);
         let _ = handle.play_raw(src);
     }
 
     pub fn play_step(&self) {
-        self.play_buf(&self.step_samples, 0.34);
+        self.play_variant(&self.step_clips, 0.30);
     }
 
     pub fn play_jump(&self) {
-        self.play_buf(&self.jump_samples, 0.36);
+        self.play_variant(&self.jump_clips, 0.36);
     }
 
     pub fn play_land(&self, impact_speed: f32) {
-        let vol = (impact_speed / 15.0).clamp(0.25, 0.68);
-        self.play_buf(&self.land_samples, vol);
+        if impact_speed <= HIGH_FALL_IMPACT_SPEED {
+            return;
+        }
+        let vol = (impact_speed / 16.0).clamp(0.32, 0.65);
+        if impact_speed > 14.5 {
+            self.play_variant(&self.land_heavy_clips, vol);
+        } else {
+            self.play_variant(&self.land_soft_clips, vol);
+        }
     }
 
     pub fn play_slide(&self) {
-        self.play_buf(&self.slide_samples, 0.38);
+        self.play_variant(&self.slide_clips, 0.34);
     }
 
     pub fn play_shotgun(&self) {
-        self.play_buf(&self.shotgun_samples, 0.46);
+        self.play_variant(&self.shotgun_clips, 0.44);
     }
 
     pub fn play_nailgun(&self) {
-        self.play_buf(&self.nailgun_samples, 0.34);
+        self.play_variant(&self.nailgun_clips, 0.30);
     }
 
     pub fn play_hit(&self) {
-        self.play_buf(&self.hit_samples, 0.36);
+        self.play_variant(&self.hit_clips, 0.34);
     }
 
     pub fn play_hurt(&self) {
-        self.play_buf(&self.hurt_samples, 0.44);
+        self.play_variant(&self.hurt_clips, 0.42);
     }
 
     pub fn play_door(&self) {
-        self.play_buf(&self.door_samples, 0.38);
+        self.play_variant(&self.door_clips, 0.36);
     }
 
     pub fn play_pickup(&self) {
-        self.play_buf(&self.pickup_samples, 0.36);
+        self.play_variant(&self.pickup_clips, 0.36);
     }
 
     pub fn play_rocket(&self) {
-        self.play_buf(&self.rocket_samples, 0.42);
+        self.play_variant(&self.rocket_clips, 0.42);
     }
 
     pub fn play_explosion(&self) {
-        self.play_buf(&self.explosion_samples, 0.62);
+        self.play_variant(&self.explosion_clips, 0.56);
     }
 
     pub fn play_enemy_alert(&self) {
-        self.play_buf(&self.enemy_alert_samples, 0.38);
+        self.play_variant(&self.enemy_alert_clips, 0.36);
     }
 
     pub fn play_enemy_death(&self) {
-        self.play_buf(&self.enemy_death_samples, 0.44);
+        self.play_variant(&self.enemy_death_clips, 0.42);
     }
 
     pub fn play_portal(&self) {
-        self.play_buf(&self.portal_samples, 0.48);
+        self.play_variant(&self.portal_clips, 0.44);
     }
 
     pub fn play_jump_pad(&self) {
-        self.play_buf(&self.jump_pad_samples, 0.44);
+        self.play_variant(&self.jump_pad_clips, 0.42);
     }
 
     pub fn play_reload(&self) {
-        self.play_buf(&self.reload_samples, 0.36);
+        self.play_variant(&self.reload_clips, 0.34);
     }
 
     pub fn play_dry_fire(&self) {
-        self.play_buf(&self.dry_fire_samples, 0.28);
+        self.play_variant(&self.dry_fire_clips, 0.28);
     }
 
     pub fn play_railgun(&self) {
-        self.play_buf(&self.railgun_samples, 0.48);
+        self.play_variant(&self.railgun_clips, 0.44);
     }
 
     pub fn play_powerup(&self) {
-        self.play_buf(&self.powerup_samples, 0.48);
+        self.play_variant(&self.powerup_clips, 0.46);
     }
 
     pub fn play_splash(&self) {
-        self.play_buf(&self.splash_samples, 0.44);
+        self.play_variant(&self.splash_clips, 0.42);
     }
 
     pub fn play_secret(&self) {
-        self.play_buf(&self.secret_samples, 0.46);
+        self.play_variant(&self.secret_clips, 0.44);
     }
+}
+
+struct SoundBank {
+    /// Keyed by `(pak_scope, lowercase_entry_path)` e.g. `("id1", "sound/weapons/sgun1.wav")`.
+    clips: HashMap<(String, String), SoundClip>,
+    /// Fallback keyed by lowercase entry path regardless of scope.
+    by_path: HashMap<String, SoundClip>,
+}
+
+impl SoundBank {
+    fn empty() -> Self {
+        Self {
+            clips: HashMap::new(),
+            by_path: HashMap::new(),
+        }
+    }
+
+    fn entry_count(&self) -> usize {
+        self.clips.len()
+    }
+
+    fn insert_wav(&mut self, scope: &str, entry_path: &str, wav_bytes: &[u8]) {
+        let Some(clip) = parse_pcm_wav(wav_bytes) else {
+            return;
+        };
+        let norm_scope = scope.to_ascii_lowercase();
+        let norm_path = entry_path.replace('\\', "/").to_ascii_lowercase();
+        self.by_path.entry(norm_path.clone()).or_insert_with(|| clip.clone());
+        self.clips.insert((norm_scope, norm_path), clip);
+    }
+
+    fn ingest_pak(&mut self, scope: &str, pak_bytes: &[u8]) {
+        if pak_bytes.len() < 12 || &pak_bytes[0..4] != b"PACK" {
+            return;
+        }
+        let dir_off = u32::from_le_bytes(pak_bytes[4..8].try_into().unwrap()) as usize;
+        let dir_len = u32::from_le_bytes(pak_bytes[8..12].try_into().unwrap()) as usize;
+        if dir_off.saturating_add(dir_len) > pak_bytes.len() {
+            return;
+        }
+        for i in 0..(dir_len / 64) {
+            let e = &pak_bytes[dir_off + i * 64..dir_off + (i + 1) * 64];
+            let name_end = e[0..56].iter().position(|&b| b == 0).unwrap_or(56);
+            let name = String::from_utf8_lossy(&e[0..name_end]).to_string();
+            if !name.to_ascii_lowercase().ends_with(".wav") {
+                continue;
+            }
+            let off = u32::from_le_bytes(e[56..60].try_into().unwrap()) as usize;
+            let sz = u32::from_le_bytes(e[60..64].try_into().unwrap()) as usize;
+            if off.saturating_add(sz) > pak_bytes.len() {
+                continue;
+            }
+            self.insert_wav(scope, &name, &pak_bytes[off..off + sz]);
+        }
+    }
+
+    fn ingest_zip(&mut self, zip_bytes: &[u8]) {
+        let search_start = zip_bytes.len().saturating_sub(65_558);
+        let mut eocd_ofs = None;
+        for i in (search_start..=zip_bytes.len().saturating_sub(22)).rev() {
+            if &zip_bytes[i..i + 4] == b"PK\x05\x06" {
+                eocd_ofs = Some(i);
+                break;
+            }
+        }
+        let Some(eocd) = eocd_ofs else {
+            return;
+        };
+        let cd_count = u16::from_le_bytes(zip_bytes[eocd + 10..eocd + 12].try_into().unwrap()) as usize;
+        let cd_ofs = u32::from_le_bytes(zip_bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+
+        let mut cur = cd_ofs;
+        for _ in 0..cd_count {
+            if cur + 46 > zip_bytes.len() || &zip_bytes[cur..cur + 4] != b"PK\x01\x02" {
+                break;
+            }
+            let method = u16::from_le_bytes(zip_bytes[cur + 10..cur + 12].try_into().unwrap());
+            let comp_size = u32::from_le_bytes(zip_bytes[cur + 20..cur + 24].try_into().unwrap()) as usize;
+            let name_len = u16::from_le_bytes(zip_bytes[cur + 28..cur + 30].try_into().unwrap()) as usize;
+            let extra_len = u16::from_le_bytes(zip_bytes[cur + 30..cur + 32].try_into().unwrap()) as usize;
+            let comment_len = u16::from_le_bytes(zip_bytes[cur + 32..cur + 34].try_into().unwrap()) as usize;
+            let lfh_ofs = u32::from_le_bytes(zip_bytes[cur + 42..cur + 46].try_into().unwrap()) as usize;
+            if cur + 46 + name_len > zip_bytes.len() {
+                break;
+            }
+            let fname = String::from_utf8_lossy(&zip_bytes[cur + 46..cur + 46 + name_len]).to_string();
+            cur += 46 + name_len + extra_len + comment_len;
+
+            let lower = fname.replace('\\', "/").to_ascii_lowercase();
+            let is_pak = lower.ends_with(".pak");
+            let is_wav = lower.ends_with(".wav");
+            if (!is_pak && !is_wav)
+                || lfh_ofs + 30 > zip_bytes.len()
+                || &zip_bytes[lfh_ofs..lfh_ofs + 4] != b"PK\x03\x04"
+            {
+                continue;
+            }
+            let lfh_nlen = u16::from_le_bytes(zip_bytes[lfh_ofs + 26..lfh_ofs + 28].try_into().unwrap()) as usize;
+            let lfh_elen = u16::from_le_bytes(zip_bytes[lfh_ofs + 28..lfh_ofs + 30].try_into().unwrap()) as usize;
+            let data_ofs = lfh_ofs + 30 + lfh_nlen + lfh_elen;
+            if data_ofs + comp_size > zip_bytes.len() {
+                continue;
+            }
+            let payload = &zip_bytes[data_ofs..data_ofs + comp_size];
+            let decompressed = match method {
+                0 => payload.to_vec(),
+                8 => {
+                    let mut dec = DeflateDecoder::new(payload);
+                    let mut buf = Vec::new();
+                    if dec.read_to_end(&mut buf).is_err() {
+                        continue;
+                    }
+                    buf
+                }
+                _ => continue,
+            };
+
+            if is_pak {
+                let scope = lower
+                    .split('/')
+                    .next()
+                    .unwrap_or("pak");
+                self.ingest_pak(scope, &decompressed);
+            } else if is_wav {
+                self.insert_wav("zip", &lower, &decompressed);
+            }
+        }
+    }
+
+    fn load_from_dir(dir: &Path) -> Self {
+        let mut bank = Self::empty();
+        let Ok(rd) = fs::read_dir(dir) else {
+            return bank;
+        };
+        let mut paths: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            match ext.as_str() {
+                "zip" => {
+                    if let Ok(bytes) = fs::read(&path) {
+                        bank.ingest_zip(&bytes);
+                    }
+                }
+                "pak" => {
+                    let scope = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("pak");
+                    if let Ok(bytes) = fs::read(&path) {
+                        bank.ingest_pak(scope, &bytes);
+                    }
+                }
+                "wav" => {
+                    if let (Some(fname), Ok(bytes)) = (path.file_name().and_then(|s| s.to_str()), fs::read(&path)) {
+                        bank.insert_wav("loose", fname, &bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+        bank
+    }
+
+    fn collect_clips(&self, specs: &[(&str, &str)]) -> Vec<SoundClip> {
+        let mut out = Vec::new();
+        for (scope, path) in specs {
+            let key_scope = scope.to_ascii_lowercase();
+            let key_path = path.to_ascii_lowercase();
+            if let Some(c) = self
+                .clips
+                .get(&(key_scope, key_path.clone()))
+                .or_else(|| self.by_path.get(&key_path))
+            {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+}
+
+fn parse_pcm_wav(bytes: &[u8]) -> Option<SoundClip> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut audio_format = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 0u16;
+    let mut pcm_slice: Option<&[u8]> = None;
+
+    while pos + 8 <= bytes.len() {
+        let cid = &bytes[pos..pos + 4];
+        let csz = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start.saturating_add(csz).min(bytes.len());
+        if cid == b"fmt " && data_end - data_start >= 16 {
+            let f = &bytes[data_start..data_end];
+            audio_format = u16::from_le_bytes(f[0..2].try_into().ok()?);
+            channels = u16::from_le_bytes(f[2..4].try_into().ok()?);
+            sample_rate = u32::from_le_bytes(f[4..8].try_into().ok()?);
+            bits_per_sample = u16::from_le_bytes(f[14..16].try_into().ok()?);
+        } else if cid == b"data" {
+            pcm_slice = Some(&bytes[data_start..data_end]);
+            break;
+        }
+        pos = data_start + csz + (csz & 1);
+    }
+
+    let data = pcm_slice?;
+    if channels == 0 || channels > 2 || sample_rate < 4_000 {
+        return None;
+    }
+    let ch = channels as usize;
+    let mut samples = match (audio_format, bits_per_sample) {
+        (1, 8) => {
+            let frames = data.len() / ch;
+            let mut out = Vec::with_capacity(frames);
+            for frame in data.chunks_exact(ch) {
+                let mut sum = 0.0_f32;
+                for &b in frame {
+                    sum += (b as f32 - 128.0) / 128.0;
+                }
+                out.push((sum / ch as f32).clamp(-1.0, 1.0));
+            }
+            out
+        }
+        (1, 16) => {
+            let stride = ch * 2;
+            let frames = data.len() / stride;
+            let mut out = Vec::with_capacity(frames);
+            for frame in data.chunks_exact(stride) {
+                let mut sum = 0.0_f32;
+                for c in 0..ch {
+                    let v = i16::from_le_bytes([frame[c * 2], frame[c * 2 + 1]]);
+                    sum += v as f32 / 32768.0;
+                }
+                out.push((sum / ch as f32).clamp(-1.0, 1.0));
+            }
+            out
+        }
+        (3, 32) => {
+            let stride = ch * 4;
+            let frames = data.len() / stride;
+            let mut out = Vec::with_capacity(frames);
+            for frame in data.chunks_exact(stride) {
+                let mut sum = 0.0_f32;
+                for c in 0..ch {
+                    let v = f32::from_le_bytes([
+                        frame[c * 4],
+                        frame[c * 4 + 1],
+                        frame[c * 4 + 2],
+                        frame[c * 4 + 3],
+                    ]);
+                    sum += v;
+                }
+                out.push((sum / ch as f32).clamp(-1.0, 1.0));
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    // Trim pure digital silence at the very end without clipping reverb tails
+    while samples.len() > 256 && samples.last().is_some_and(|s| s.abs() < 0.0002) {
+        samples.pop();
+    }
+    if samples.is_empty() {
+        return None;
+    }
+
+    Some(SoundClip {
+        sample_rate,
+        samples,
+    })
 }
 
 fn lcg(state: &mut u32) -> f32 {
@@ -589,4 +1040,102 @@ fn synth_secret() -> Vec<f32> {
             soft_clip((phase * std::f32::consts::TAU).sin() * 0.65 * env)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_pcm16_wav(sr: u32, ch: u16, samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut out = Vec::with_capacity(44 + data_len as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&ch.to_le_bytes());
+        out.extend_from_slice(&sr.to_le_bytes());
+        let byte_rate = sr * ch as u32 * 2;
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&(ch * 2).to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        for &s in samples {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parses_pcm16_stereo_and_mono_wav() {
+        let mut pcm = Vec::new();
+        for i in 0..300 {
+            let v = if i % 2 == 0 { 16384i16 } else { -16384i16 };
+            pcm.push(v);
+            pcm.push(v);
+        }
+        let wav = make_pcm16_wav(44_100, 2, &pcm);
+        let clip = parse_pcm_wav(&wav).expect("stereo 16-bit PCM WAV should parse");
+        assert_eq!(clip.sample_rate, 44_100);
+        assert_eq!(clip.samples.len(), 300);
+        assert!((clip.samples[0] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn loads_quake_sound_bulb_pack_into_all_audio_slots() {
+        let engine = AudioEngine::with_backend(None, None, Path::new(SOUNDS_DIR));
+        let all_slots: [(&str, &[SoundClip]); 23] = [
+            ("step", &engine.step_clips),
+            ("jump", &engine.jump_clips),
+            ("land_soft", &engine.land_soft_clips),
+            ("land_heavy", &engine.land_heavy_clips),
+            ("slide", &engine.slide_clips),
+            ("shotgun", &engine.shotgun_clips),
+            ("nailgun", &engine.nailgun_clips),
+            ("hit", &engine.hit_clips),
+            ("hurt", &engine.hurt_clips),
+            ("door", &engine.door_clips),
+            ("pickup", &engine.pickup_clips),
+            ("rocket", &engine.rocket_clips),
+            ("explosion", &engine.explosion_clips),
+            ("enemy_alert", &engine.enemy_alert_clips),
+            ("enemy_death", &engine.enemy_death_clips),
+            ("portal", &engine.portal_clips),
+            ("jump_pad", &engine.jump_pad_clips),
+            ("reload", &engine.reload_clips),
+            ("dry_fire", &engine.dry_fire_clips),
+            ("railgun", &engine.railgun_clips),
+            ("powerup", &engine.powerup_clips),
+            ("splash", &engine.splash_clips),
+            ("secret", &engine.secret_clips),
+        ];
+
+        assert_eq!(engine.step_clips.len(), 7);
+        assert_eq!(engine.hurt_clips.len(), 6);
+        assert_eq!(engine.portal_clips.len(), 5);
+        for (name, clips) in all_slots {
+            assert!(!clips.is_empty(), "slot {name} should not be empty");
+            for c in clips {
+                assert!(c.sample_rate == 22_050 || c.sample_rate == 44_100);
+                assert!(c.samples.len() > 500, "slot {name} too short");
+                assert!(c.samples.iter().all(|s| s.is_finite()));
+            }
+        }
+        // Check missing directory cleanly falls back to procedural synths
+        let fallback = AudioEngine::with_backend(None, None, Path::new("/nonexistent_sounds_dir"));
+        assert_eq!(fallback.shotgun_clips.len(), 1);
+        assert_eq!(fallback.shotgun_clips[0].sample_rate, SAMPLE_RATE);
+    }
+
+    #[test]
+    fn high_fall_threshold_skips_normal_jump_landings() {
+        let cfg = crate::physics::PlayerConfig::default();
+        assert!(
+            HIGH_FALL_IMPACT_SPEED > cfg.jump_speed + 1.5,
+            "normal flat-ground jump impact (~{:.1}) must stay below high-fall threshold ({HIGH_FALL_IMPACT_SPEED})",
+            cfg.jump_speed
+        );
+    }
 }
