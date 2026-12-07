@@ -145,7 +145,12 @@
       <thead><tr><th>Nick</th><th>Fragi</th><th>Zgony</th><th>Akcja</th></tr></thead>
       <tbody id="playersBody"><tr><td colspan="4" style="color:var(--muted)">Brak graczy na arenie</td></tr></tbody>
     </table>
-    <h2 style="margin-top:18px">Dziennik Zdarzeń</h2>
+    <h2 style="margin-top:18px">Czat / Komunikat Serwera</h2>
+    <div class="row" style="margin-bottom:10px">
+      <input type="text" id="chatInput" maxlength="180" placeholder="Wpisz wiadomość do wszystkich graczy..." style="flex:1" onkeydown="if(event.key==='Enter'){sendServerChat();}">
+      <button class="primary" onclick="sendServerChat()">Wyślij</button>
+    </div>
+    <h2 style="margin-top:14px">Dziennik Zdarzeń</h2>
     <div class="log" id="logBox"></div>
   </section>
 
@@ -401,6 +406,22 @@ async function apiAction(url, body={}) {
 function kickPlayer(id) { apiAction('/api/kick', { player_id: id }); }
 function activateMap(filename) { apiAction('/api/maps/activate', { filename }); }
 function deleteMap(filename) { apiAction('/api/maps/delete', { filename }); }
+async function sendServerChat() {
+  const inp = document.getElementById('chatInput');
+  const msg = inp.value.trim();
+  if (!msg) return;
+  const r = await fetch('/api/chat', {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ message: msg, sender: 'SERWER' })
+  });
+  const j = await r.json();
+  toast(j.message || (r.ok ? 'Wysłano' : 'Błąd'), !r.ok);
+  if (r.ok) {
+    inp.value = '';
+    refreshStatus();
+  }
+}
 
 async function saveConfig() {
   const rot = document.getElementById('cfgRotation').value

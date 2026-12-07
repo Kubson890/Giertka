@@ -1464,7 +1464,7 @@ impl EngineApp {
         } else {
             self.level.time_hour
         };
-        let show_scores = self.keys.contains(&KeyCode::Tab);
+        let show_scores = self.keys.contains(&KeyCode::Tab) && !self.mp_chat_open;
         let update_status = if mode == AppMode::MainMenu {
             self.updater.status()
         } else {
@@ -2816,7 +2816,9 @@ fn draw_mp_hud(
                                     .desired_width(450.0)
                                     .hint_text("Napisz wiadomość... (Enter = wyślij, Esc = anuluj)"),
                             );
-                            resp.request_focus();
+                            if !resp.has_focus() {
+                                resp.request_focus();
+                            }
                             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 let trimmed = chat_input.trim().to_string();
                                 if !trimmed.is_empty() {
@@ -3832,7 +3834,9 @@ impl ApplicationHandler for EngineApp {
         event: WindowEvent,
     ) {
         let mut consumed_by_egui = false;
-        if !matches!(self.mode, AppMode::Play | AppMode::MultiplayerPlay) {
+        if !matches!(self.mode, AppMode::Play | AppMode::MultiplayerPlay)
+            || (self.mode == AppMode::MultiplayerPlay && self.mp_chat_open)
+        {
             if let (Some(window), Some(egui_state)) = (&self.window, &mut self.egui_state) {
                 let resp = egui_state.on_window_event(window, &event);
                 consumed_by_egui = resp.consumed;

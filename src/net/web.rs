@@ -45,6 +45,13 @@ struct KickReq {
 }
 
 #[derive(Deserialize)]
+struct ChatReq {
+    message: String,
+    #[serde(default)]
+    sender: String,
+}
+
+#[derive(Deserialize)]
 struct AuthPassReq {
     password: String,
 }
@@ -322,6 +329,21 @@ fn dispatch_http_request(
                 json_msg_bytes("Przełączono na następną mapę"),
             )
         }
+        ("POST", "/api/chat") => {
+            let Ok(req) = serde_json::from_slice::<ChatReq>(body) else {
+                return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
+            };
+            let sender = if req.sender.trim().is_empty() {
+                "SERWER"
+            } else {
+                req.sender.trim()
+            };
+            if server.lock().unwrap().broadcast_chat(sender, &req.message, None, true) {
+                (200, "application/json; charset=utf-8", json_msg_bytes("Wysłano komunikat na czat"))
+            } else {
+                (400, "application/json; charset=utf-8", json_msg_bytes("Wiadomość nie może być pusta"))
+            }
+        }
         ("POST", "/api/kick") => {
             let Ok(req) = serde_json::from_slice::<KickReq>(body) else {
                 return (400, "application/json; charset=utf-8", json_msg_bytes("Błędny JSON żądania"));
@@ -507,6 +529,35 @@ mod tests {
         let txt = String::from_utf8_lossy(&st_body);
         assert!(!txt.contains("tajne"));
         assert!(txt.contains("********"));
+
+        let (chat_bad, _, _) = dispatch_http_request(
+            "POST",
+            "/api/chat",
+            &empty_hdrs,
+            br#"{"message":"Uwaga"}"#,
+            27960,
+            &shared,
+            None,
+        );
+        assert_eq!(chat_bad, 401);
+
+        let (chat_ok, _, _) = dispatch_http_request(
+            "POST",
+            "/api/chat",
+            &auth_hdrs,
+            br#"{"message":"Restart za 5 min"}"#,
+            27960,
+            &shared,
+            None,
+        );
+        assert_eq!(chat_ok, 200);
+        {
+            let guard = shared.lock().unwrap();
+            assert!(guard
+                .event_log
+                .iter()
+                .any(|l| l.contains("[SERWER]: Restart za 5 min")));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
