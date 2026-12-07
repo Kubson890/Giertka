@@ -288,7 +288,7 @@ impl ArenaServer {
             .iter()
             .map(|sp| {
                 let pos = Vec3::from_array(sp.position);
-                let liquid = if sp.kind == EnemyKind::Titan {
+                let liquid = if matches!(sp.kind, EnemyKind::Titan | EnemyKind::Fish) {
                     find_liquid_at(pos + Vec3::Y * 0.4, &self.level.blocks)
                 } else {
                     None
@@ -309,7 +309,11 @@ impl ArenaServer {
                     hit_flash: 0.0,
                     walk_phase: 0.0,
                     alive: true,
-                    emerge_progress: if liquid.is_some() { 0.0 } else { 1.0 },
+                    emerge_progress: if sp.kind == EnemyKind::Titan && liquid.is_some() {
+                        0.0
+                    } else {
+                        1.0
+                    },
                     in_liquid_tex: liquid.map(|(_, tex)| tex),
                     liquid_surface_y: liquid.map(|(y, _)| y).unwrap_or(pos.y),
                     ripple_timer: 0.25,
@@ -1361,6 +1365,14 @@ impl ArenaServer {
                             sp.hp = (sp.hp + 35).min(150);
                             true
                         }
+                        PickupKind::HealthSmall if sp.hp < 150 => {
+                            sp.hp = (sp.hp + 15).min(150);
+                            true
+                        }
+                        PickupKind::MegaHealth if sp.hp < 200 => {
+                            sp.hp = (sp.hp + 100).min(200);
+                            true
+                        }
                         PickupKind::Armor if sp.armor < 150 => {
                             sp.armor = (sp.armor + 40).min(150);
                             true
@@ -1370,6 +1382,22 @@ impl ArenaServer {
                             sp.reserve[1] += 45;
                             sp.reserve[2] += 6;
                             sp.reserve[3] += 5;
+                            true
+                        }
+                        PickupKind::AmmoShells => {
+                            sp.reserve[0] += 16;
+                            true
+                        }
+                        PickupKind::AmmoNails => {
+                            sp.reserve[1] += 45;
+                            true
+                        }
+                        PickupKind::AmmoRockets => {
+                            sp.reserve[2] += 6;
+                            true
+                        }
+                        PickupKind::AmmoCells => {
+                            sp.reserve[3] += 8;
                             true
                         }
                         PickupKind::WeaponShotgun => {
@@ -1935,12 +1963,14 @@ impl ArenaServer {
             enemy.attack_cooldown = (enemy.attack_cooldown - dt).max(0.0);
             enemy.attack_anim_timer = (enemy.attack_anim_timer - dt).max(0.0);
 
-            if enemy.kind == EnemyKind::Titan {
-                if let Some((surf_y, ltex)) =
-                    find_liquid_at(enemy.position + Vec3::Y * 0.4, los_blocks)
-                {
+            if matches!(enemy.kind, EnemyKind::Titan | EnemyKind::Fish) {
+                let probe_pos =
+                    enemy.position + Vec3::Y * if enemy.kind == EnemyKind::Fish { 0.3 } else { 0.4 };
+                if let Some((surf_y, ltex)) = find_liquid_at(probe_pos, los_blocks) {
                     enemy.in_liquid_tex = Some(ltex);
                     enemy.liquid_surface_y = surf_y;
+                } else if enemy.kind == EnemyKind::Fish {
+                    enemy.in_liquid_tex = None;
                 }
             }
 
@@ -2112,6 +2142,16 @@ impl ArenaServer {
                                 }
                             }
                         }
+                        EnemyKind::Fish => {
+                            if dist < 1.85 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.78;
+                                melee_hits.push((tpid, 14, flat * 3.8, enemy.kind.label()));
+                            }
+                            (
+                                flat,
+                                if enemy.in_liquid_tex.is_some() { 4.85 } else { 3.55 },
+                            )
+                        }
                     }
                 }
                 _ => {
@@ -2130,12 +2170,15 @@ impl ArenaServer {
                 }
             };
 
-            if enemy.kind == EnemyKind::Titan
+            if matches!(enemy.kind, EnemyKind::Titan | EnemyKind::Fish)
                 && enemy.in_liquid_tex.is_some()
                 && move_dir.length_squared() > 0.01
             {
                 let ahead = enemy.position + move_dir * 0.85 + Vec3::Y * 0.4;
                 if find_liquid_at(ahead, los_blocks).is_none() {
+                    if enemy.kind == EnemyKind::Fish && enemy.ai_state == EnemyAiState::Patrol {
+                        enemy.patrol_dir = -enemy.patrol_dir;
+                    }
                     move_dir = Vec3::ZERO;
                     speed = 0.0;
                 }
@@ -2143,6 +2186,18 @@ impl ArenaServer {
             if prev_cd <= 0.0 && enemy.attack_cooldown > 0.05 {
                 enemy.attack_anim_timer = 0.35;
             }
+
+            let fish_swim_target_y = if enemy.kind == EnemyKind::Fish && enemy.in_liquid_tex.is_some() {
+                let surface_cap = enemy.liquid_surface_y - 0.56;
+                let desired = match (enemy.ai_state, target) {
+                    (EnemyAiState::Chase, Some((_, tpos, _, _, _))) => (tpos.y - 0.38).min(surface_cap),
+                    _ => (enemy.patrol_origin.y + (elapsed * 1.8 + enemy.id as f32).sin() * 0.24)
+                        .min(surface_cap),
+                };
+                Some(desired)
+            } else {
+                None
+            };
 
             enemy.velocity.x = move_dir.x * speed + enemy.knockback.x;
             enemy.velocity.z = move_dir.z * speed + enemy.knockback.z;
@@ -2154,28 +2209,34 @@ impl ArenaServer {
             let he = enemy.half_extents();
             let mut center = resolve_overlaps(enemy.center(), he, solid_blocks);
             let prev_center = center;
-            let ground_hit = sweep_world(center, Vec3::new(0.0, -0.14, 0.0), he, solid_blocks)
-                .filter(|h| h.normal.y > 0.55);
-            let grounded = ground_hit.is_some() && enemy.velocity.y <= 0.5;
-            if let Some(gh) = ground_hit {
-                if grounded {
-                    let horiz = Vec3::new(enemy.velocity.x, 0.0, enemy.velocity.z);
-                    let hs = horiz.length();
-                    if gh.normal.y < 0.999 && hs > 1e-4 {
-                        let along = Vec3::new(
-                            horiz.x,
-                            -(horiz.x * gh.normal.x + horiz.z * gh.normal.z) / gh.normal.y,
-                            horiz.z,
-                        );
-                        enemy.velocity = along.normalize_or_zero() * hs;
-                    } else {
-                        enemy.velocity.y = 0.0;
+            let grounded = if let Some(desired_y) = fish_swim_target_y {
+                enemy.velocity.y = ((desired_y - enemy.position.y) * 4.5).clamp(-3.5, 3.5);
+                false
+            } else {
+                let ground_hit = sweep_world(center, Vec3::new(0.0, -0.14, 0.0), he, solid_blocks)
+                    .filter(|h| h.normal.y > 0.55);
+                let g = ground_hit.is_some() && enemy.velocity.y <= 0.5;
+                if let Some(gh) = ground_hit {
+                    if g {
+                        let horiz = Vec3::new(enemy.velocity.x, 0.0, enemy.velocity.z);
+                        let hs = horiz.length();
+                        if gh.normal.y < 0.999 && hs > 1e-4 {
+                            let along = Vec3::new(
+                                horiz.x,
+                                -(horiz.x * gh.normal.x + horiz.z * gh.normal.z) / gh.normal.y,
+                                horiz.z,
+                            );
+                            enemy.velocity = along.normalize_or_zero() * hs;
+                        } else {
+                            enemy.velocity.y = 0.0;
+                        }
                     }
                 }
-            }
-            if !grounded {
-                enemy.velocity.y = (enemy.velocity.y - 20.0 * dt).max(-20.0);
-            }
+                if !g {
+                    enemy.velocity.y = (enemy.velocity.y - 20.0 * dt).max(-20.0);
+                }
+                g
+            };
             let (moved_c, mut moved_v) = step_slide_move(
                 center,
                 enemy.velocity,
@@ -2186,13 +2247,15 @@ impl ArenaServer {
                 solid_blocks,
             );
             center = moved_c;
-            let probe = if grounded { 0.24 } else { 0.05 };
-            if grounded || moved_v.y <= 0.15 {
-                if let Some(hit) = sweep_world(center, Vec3::new(0.0, -probe, 0.0), he, solid_blocks)
-                {
-                    if hit.normal.y > 0.55 {
-                        center.y += -probe * hit.fraction;
-                        moved_v.y = 0.0;
+            if fish_swim_target_y.is_none() {
+                let probe = if grounded { 0.24 } else { 0.05 };
+                if grounded || moved_v.y <= 0.15 {
+                    if let Some(hit) = sweep_world(center, Vec3::new(0.0, -probe, 0.0), he, solid_blocks)
+                    {
+                        if hit.normal.y > 0.55 {
+                            center.y += -probe * hit.fraction;
+                            moved_v.y = 0.0;
+                        }
                     }
                 }
             }

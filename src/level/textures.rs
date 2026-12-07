@@ -511,6 +511,21 @@ pub fn load_all_textures() -> Vec<TextureEntry> {
             });
             crate::level::glb::set_enemy_tex_index(slot, idx);
         }
+        for (kind_idx, sub_idx, item_name, item_rgba) in
+            crate::level::quake_assets::item_model_textures()
+        {
+            if entries.len() >= MAX_TEXTURE_LAYERS {
+                break;
+            }
+            let idx = entries.len() as u32;
+            entries.push(TextureEntry {
+                name: item_name,
+                category: TextureCategory::CustomPng,
+                group: TextureCategory::CustomPng.label().to_string(),
+                pixels: item_rgba,
+            });
+            crate::level::quake_assets::set_item_tex_index(kind_idx, sub_idx, idx);
+        }
     }
 
     entries

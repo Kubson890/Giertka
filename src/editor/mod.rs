@@ -4285,6 +4285,7 @@ impl EditorState {
                                             EnemyKind::Enforcer => "►",
                                             EnemyKind::Cyborg => "❖",
                                             EnemyKind::Titan => "☼",
+                                            EnemyKind::Fish => "~",
                                         };
                                         let label = format!("{icon} #{} {}", e.id, e.kind.label());
                                         if !matches_q(&label) {
@@ -4323,9 +4324,13 @@ impl EditorState {
                                 .show(ui, |ui| {
                                     for (i, p) in level.pickups.iter().enumerate() {
                                         let icon = match p.kind {
-                                            PickupKind::Health => "+",
+                                            PickupKind::Health | PickupKind::HealthSmall | PickupKind::MegaHealth => "+",
                                             PickupKind::Armor => "◆",
-                                            PickupKind::Ammo => "■",
+                                            PickupKind::Ammo
+                                            | PickupKind::AmmoShells
+                                            | PickupKind::AmmoNails
+                                            | PickupKind::AmmoRockets
+                                            | PickupKind::AmmoCells => "■",
                                             PickupKind::WeaponShotgun
                                             | PickupKind::WeaponNailgun
                                             | PickupKind::WeaponRocketLauncher

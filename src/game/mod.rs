@@ -305,6 +305,7 @@ impl EnemyRuntime {
             EnemyKind::Enforcer => Vec3::new(0.42, 0.94, 0.42),
             EnemyKind::Cyborg => Vec3::new(0.52, 1.08, 0.52),
             EnemyKind::Titan => Vec3::new(0.76, 1.44, 0.76),
+            EnemyKind::Fish => Vec3::new(0.36, 0.34, 0.36),
         }
     }
 
@@ -536,7 +537,7 @@ impl GameWorld {
             .iter()
             .map(|sp| {
                 let pos = Vec3::from_array(sp.position);
-                let liquid = if sp.kind == EnemyKind::Titan {
+                let liquid = if matches!(sp.kind, EnemyKind::Titan | EnemyKind::Fish) {
                     find_liquid_at(pos + Vec3::Y * 0.4, &level.blocks)
                 } else {
                     None
@@ -557,7 +558,11 @@ impl GameWorld {
                     hit_flash: 0.0,
                     walk_phase: 0.0,
                     alive: true,
-                    emerge_progress: if liquid.is_some() { 0.0 } else { 1.0 },
+                    emerge_progress: if sp.kind == EnemyKind::Titan && liquid.is_some() {
+                        0.0
+                    } else {
+                        1.0
+                    },
                     in_liquid_tex: liquid.map(|(_, tex)| tex),
                     liquid_surface_y: liquid.map(|(y, _)| y).unwrap_or(pos.y),
                     ripple_timer: 0.25,
@@ -721,9 +726,12 @@ impl GameWorld {
         pickup_glows.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, pk) in pickup_glows.into_iter().take(3) {
             let color = match pk.kind {
-                PickupKind::Health => [1.0, 0.36, 0.32],
+                PickupKind::Health | PickupKind::HealthSmall => [1.0, 0.36, 0.32],
+                PickupKind::MegaHealth => [1.0, 0.85, 0.25],
                 PickupKind::Armor => [0.32, 0.75, 1.0],
-                PickupKind::Ammo => [1.0, 0.84, 0.34],
+                PickupKind::Ammo | PickupKind::AmmoShells | PickupKind::AmmoNails => [1.0, 0.84, 0.34],
+                PickupKind::AmmoRockets => [1.0, 0.45, 0.22],
+                PickupKind::AmmoCells => [0.35, 0.88, 1.0],
                 PickupKind::WeaponShotgun => [1.0, 0.72, 0.30],
                 PickupKind::WeaponNailgun => [0.95, 0.80, 0.32],
                 PickupKind::WeaponRocketLauncher => [1.0, 0.42, 0.20],
@@ -1630,12 +1638,13 @@ impl GameWorld {
             enemy.attack_anim_timer = (enemy.attack_anim_timer - dt).max(0.0);
             enemy.ripple_timer = (enemy.ripple_timer - dt).max(0.0);
 
-            if enemy.kind == EnemyKind::Titan {
-                if let Some((surf_y, ltex)) =
-                    find_liquid_at(enemy.position + Vec3::Y * 0.4, &all_blocks)
-                {
+            if matches!(enemy.kind, EnemyKind::Titan | EnemyKind::Fish) {
+                let probe_pos = enemy.position + Vec3::Y * if enemy.kind == EnemyKind::Fish { 0.3 } else { 0.4 };
+                if let Some((surf_y, ltex)) = find_liquid_at(probe_pos, &all_blocks) {
                     enemy.in_liquid_tex = Some(ltex);
                     enemy.liquid_surface_y = surf_y;
+                } else if enemy.kind == EnemyKind::Fish {
+                    enemy.in_liquid_tex = None;
                 }
             }
 
@@ -1889,15 +1898,47 @@ impl GameWorld {
                                 }
                             }
                         }
+                        EnemyKind::Fish => {
+                            if dist_to_player < 1.85 && enemy.attack_cooldown <= 0.0 {
+                                enemy.attack_cooldown = 0.78;
+                                melee_damage += 14;
+                                if let Some(ltex) = enemy.in_liquid_tex {
+                                    let surf_pt = Vec3::new(
+                                        enemy.position.x,
+                                        enemy.liquid_surface_y + 0.05,
+                                        enemy.position.z,
+                                    );
+                                    liquid_bursts.push((surf_pt, 5, 3.8, ltex));
+                                }
+                            }
+                            if let Some(ltex) = enemy.in_liquid_tex {
+                                if enemy.ripple_timer <= 0.0 {
+                                    enemy.ripple_timer = 0.42;
+                                    let surf_pt = Vec3::new(
+                                        enemy.position.x,
+                                        enemy.liquid_surface_y + 0.04,
+                                        enemy.position.z,
+                                    );
+                                    liquid_bursts.push((surf_pt, 2, 1.8, ltex));
+                                }
+                            }
+                            (
+                                flat,
+                                if enemy.in_liquid_tex.is_some() { 4.85 } else { 3.55 },
+                            )
+                        }
                     }
                 }
             };
-            if enemy.kind == EnemyKind::Titan
+            if matches!(enemy.kind, EnemyKind::Titan | EnemyKind::Fish)
                 && enemy.in_liquid_tex.is_some()
                 && move_dir.length_squared() > 0.01
             {
                 let ahead = enemy.position + move_dir * 0.85 + Vec3::Y * 0.4;
                 if find_liquid_at(ahead, &all_blocks).is_none() {
+                    if enemy.kind == EnemyKind::Fish && enemy.ai_state == EnemyAiState::Patrol {
+                        enemy.patrol_dir = -enemy.patrol_dir;
+                    }
                     move_dir = Vec3::ZERO;
                     speed = 0.0;
                 }
@@ -1906,6 +1947,20 @@ impl GameWorld {
                 enemy.attack_cooldown *= self.difficulty.enemy_fire_rate_scale();
                 enemy.attack_anim_timer = 0.35;
             }
+
+            let fish_swim_target_y = if enemy.kind == EnemyKind::Fish && enemy.in_liquid_tex.is_some() {
+                let surface_cap = enemy.liquid_surface_y - 0.56;
+                let desired = match enemy.ai_state {
+                    EnemyAiState::Chase => (player_center.y - 0.38).min(surface_cap),
+                    EnemyAiState::Patrol => {
+                        (enemy.patrol_origin.y + (self.elapsed * 1.8 + enemy.id as f32).sin() * 0.24)
+                            .min(surface_cap)
+                    }
+                };
+                Some(desired)
+            } else {
+                None
+            };
 
             enemy.velocity.x = move_dir.x * speed + enemy.knockback.x;
             enemy.velocity.z = move_dir.z * speed + enemy.knockback.z;
@@ -1919,30 +1974,36 @@ impl GameWorld {
             let mut center = resolve_overlaps(enemy.center(), he, &solid_blocks);
             let prev_center = center;
 
-            // Ground check so enemies climb ramps and step up low ledges without falling or clipping.
-            let ground_hit = sweep_world(center, Vec3::new(0.0, -0.14, 0.0), he, &solid_blocks)
-                .filter(|h| h.normal.y > 0.55);
-            let enemy_grounded = ground_hit.is_some() && enemy.velocity.y <= 0.5;
-            if let Some(gh) = ground_hit {
-                if enemy_grounded {
-                    let horiz = Vec3::new(enemy.velocity.x, 0.0, enemy.velocity.z);
-                    let h_speed = horiz.length();
-                    if gh.normal.y < 0.999 && h_speed > 1e-4 {
-                        let along = Vec3::new(
-                            horiz.x,
-                            -(horiz.x * gh.normal.x + horiz.z * gh.normal.z) / gh.normal.y,
-                            horiz.z,
-                        );
-                        let move_v = along.normalize_or_zero() * h_speed;
-                        enemy.velocity = move_v;
-                    } else {
-                        enemy.velocity.y = 0.0;
+            let enemy_grounded = if let Some(desired_y) = fish_swim_target_y {
+                enemy.velocity.y = ((desired_y - enemy.position.y) * 4.5).clamp(-3.5, 3.5);
+                false
+            } else {
+                // Ground check so enemies climb ramps and step up low ledges without falling or clipping.
+                let ground_hit = sweep_world(center, Vec3::new(0.0, -0.14, 0.0), he, &solid_blocks)
+                    .filter(|h| h.normal.y > 0.55);
+                let g = ground_hit.is_some() && enemy.velocity.y <= 0.5;
+                if let Some(gh) = ground_hit {
+                    if g {
+                        let horiz = Vec3::new(enemy.velocity.x, 0.0, enemy.velocity.z);
+                        let h_speed = horiz.length();
+                        if gh.normal.y < 0.999 && h_speed > 1e-4 {
+                            let along = Vec3::new(
+                                horiz.x,
+                                -(horiz.x * gh.normal.x + horiz.z * gh.normal.z) / gh.normal.y,
+                                horiz.z,
+                            );
+                            let move_v = along.normalize_or_zero() * h_speed;
+                            enemy.velocity = move_v;
+                        } else {
+                            enemy.velocity.y = 0.0;
+                        }
                     }
                 }
-            }
-            if !enemy_grounded {
-                enemy.velocity.y = (enemy.velocity.y - 20.0 * dt).max(-20.0);
-            }
+                if !g {
+                    enemy.velocity.y = (enemy.velocity.y - 20.0 * dt).max(-20.0);
+                }
+                g
+            };
 
             let (moved_center, mut moved_vel) = step_slide_move(
                 center,
@@ -1955,14 +2016,16 @@ impl GameWorld {
             );
             center = moved_center;
 
-            // Keep grounded enemy glued to downward ramps/surfaces.
-            let probe = if enemy_grounded { 0.24 } else { 0.05 };
-            if enemy_grounded || moved_vel.y <= 0.15 {
-                if let Some(hit) = sweep_world(center, Vec3::new(0.0, -probe, 0.0), he, &solid_blocks)
-                {
-                    if hit.normal.y > 0.55 {
-                        center.y += -probe * hit.fraction;
-                        moved_vel.y = 0.0;
+            if fish_swim_target_y.is_none() {
+                // Keep grounded enemy glued to downward ramps/surfaces.
+                let probe = if enemy_grounded { 0.24 } else { 0.05 };
+                if enemy_grounded || moved_vel.y <= 0.15 {
+                    if let Some(hit) = sweep_world(center, Vec3::new(0.0, -probe, 0.0), he, &solid_blocks)
+                    {
+                        if hit.normal.y > 0.55 {
+                            center.y += -probe * hit.fraction;
+                            moved_vel.y = 0.0;
+                        }
                     }
                 }
             }
@@ -1984,6 +2047,8 @@ impl GameWorld {
             }
             if speed > 0.1 {
                 enemy.walk_phase += dt * speed * 1.8;
+            } else if enemy.kind == EnemyKind::Fish {
+                enemy.walk_phase += dt * 2.6;
             }
         }
 
@@ -2017,6 +2082,16 @@ impl GameWorld {
                         pickup_msgs.push("Apteczka (+25 HP)");
                         (true, false, false)
                     }
+                    PickupKind::HealthSmall if self.hp < self.max_hp => {
+                        self.hp = (self.hp + 10).min(self.max_hp);
+                        pickup_msgs.push("Mała apteczka (+10 HP)");
+                        (true, false, false)
+                    }
+                    PickupKind::MegaHealth if self.hp < 200 => {
+                        self.hp = (self.hp + 100).min(200);
+                        pickup_msgs.push("Mega Apteczka (+100 HP!)");
+                        (true, true, false)
+                    }
                     PickupKind::Armor if self.armor < self.max_armor => {
                         self.armor = (self.armor + 25).min(self.max_armor);
                         pickup_msgs.push("Pancerz (+25 AP)");
@@ -2028,6 +2103,26 @@ impl GameWorld {
                         self.ammo_rockets += 4;
                         self.ammo_cells += 4;
                         pickup_msgs.push("Amunicja (+8/+25/+4/+4)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoShells => {
+                        self.ammo_shells += 16;
+                        pickup_msgs.push("Naboje Shell (+16)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoNails => {
+                        self.ammo_nails += 40;
+                        pickup_msgs.push("Gwoździe Nail (+40)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoRockets => {
+                        self.ammo_rockets += 6;
+                        pickup_msgs.push("Rakiety (+6)");
+                        (true, false, false)
+                    }
+                    PickupKind::AmmoCells => {
+                        self.ammo_cells += 8;
+                        pickup_msgs.push("Ogniwa Cell (+8)");
                         (true, false, false)
                     }
                     PickupKind::WeaponShotgun => {
@@ -3277,11 +3372,23 @@ impl GameWorld {
                     push_rotated_box(&mut verts, &mut idx, p, e.yaw, [0.68, 1.28, -1.24], [0.98, 1.66, -0.34], steel, brass, obsidian);
                     push_rotated_box(&mut verts, &mut idx, p, e.yaw, [0.74, 1.36, -1.36], [0.92, 1.58, -1.20], violet, violet, violet);
                 }
+                EnemyKind::Fish => {
+                    let skin = if flash { TextureKind::Lava as u32 } else { TextureKind::SwampMurk as u32 };
+                    let fin = if flash { TextureKind::Lava as u32 } else { TextureKind::FleshWall as u32 };
+                    let eye = TextureKind::GoldRune as u32;
+                    let wag = e.walk_phase.sin() * 0.10;
+                    push_rotated_box(&mut verts, &mut idx, p, e.yaw, [-0.18, 0.14, -0.46], [0.18, 0.56, 0.14], skin, fin, skin);
+                    push_rotated_box(&mut verts, &mut idx, p, e.yaw, [-0.06 + wag, 0.18, 0.14], [0.06 + wag, 0.52, 0.44], fin, fin, skin);
+                    push_rotated_box(&mut verts, &mut idx, p, e.yaw, [-0.04, 0.54, -0.18], [0.04, 0.72, 0.18], fin, fin, fin);
+                    push_rotated_box(&mut verts, &mut idx, p, e.yaw, [-0.20, 0.36, -0.44], [-0.12, 0.46, -0.34], eye, eye, eye);
+                    push_rotated_box(&mut verts, &mut idx, p, e.yaw, [0.12, 0.36, -0.44], [0.20, 0.46, -0.34], eye, eye, eye);
+                }
             }
         }
 
-        // Custom rotating 3D models for Pickups (Health Kit, Armor Chestplate, Ammo Crate) + subtle glow aura
-        for pick in &self.pickups {
+        // Custom rotating 3D models for Pickups (OBJ item boxes, weapons, armor, keys) + subtle glow aura
+        for (pick_idx, pick) in self.pickups.iter().enumerate() {
+            let _ = pick_idx;
             if !pick.active {
                 continue;
             }
@@ -3290,9 +3397,12 @@ impl GameWorld {
             let spin = self.elapsed * 2.1 + pick.position.x * 0.5;
             let pulse = 0.88 + 0.12 * (self.elapsed * 4.2 + pick.position.z).sin();
             let aura_tex = match pick.kind {
-                PickupKind::Health => TextureKind::CrimsonPortal as u32,
+                PickupKind::Health | PickupKind::HealthSmall => TextureKind::CrimsonPortal as u32,
+                PickupKind::MegaHealth => TextureKind::GoldRune as u32,
                 PickupKind::Armor => TextureKind::PlasmaCore as u32,
-                PickupKind::Ammo => TextureKind::ButtonPadAmber as u32,
+                PickupKind::Ammo | PickupKind::AmmoShells | PickupKind::AmmoNails => TextureKind::ButtonPadAmber as u32,
+                PickupKind::AmmoRockets => TextureKind::Lava as u32,
+                PickupKind::AmmoCells => TextureKind::PlasmaCore as u32,
                 PickupKind::WeaponShotgun => TextureKind::BrassTrim as u32,
                 PickupKind::WeaponNailgun => TextureKind::ButtonPadAmber as u32,
                 PickupKind::WeaponRocketLauncher => TextureKind::Lava as u32,
@@ -3346,19 +3456,27 @@ impl GameWorld {
                 );
             }
             match pick.kind {
-                PickupKind::Health => {
-                    let case_tex = TextureKind::MedkitCross as u32;
-                    let red = TextureKind::CrimsonPortal as u32;
-                    let trim = TextureKind::SteelPlates as u32;
-                    // Main white medical box
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.28, 0.0, -0.22], [0.28, 0.36, 0.22], case_tex, case_tex, trim);
-                    // Metallic carrying handle + clasps
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.14, 0.36, -0.05], [0.14, 0.44, 0.05], trim, trim, trim);
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.24, 0.28, -0.25], [-0.16, 0.35, -0.21], trim, trim, trim);
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [0.16, 0.28, -0.25], [0.24, 0.35, -0.21], trim, trim, trim);
-                    // Raised 3D red cross on top and front
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.045, 0.35, -0.13], [0.045, 0.39, 0.13], red, red, red);
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.13, 0.35, -0.045], [0.13, 0.39, 0.045], red, red, red);
+                PickupKind::Health | PickupKind::HealthSmall | PickupKind::MegaHealth => {
+                    #[cfg(feature = "client")]
+                    let rendered = {
+                        let im_kind = match pick.kind {
+                            PickupKind::HealthSmall => crate::level::quake_assets::ItemModelKind::Health10,
+                            PickupKind::MegaHealth => crate::level::quake_assets::ItemModelKind::Health100,
+                            _ => crate::level::quake_assets::ItemModelKind::Health25,
+                        };
+                        crate::level::quake_assets::push_item_model_mesh(&mut verts, &mut idx, im_kind, p, spin)
+                    };
+                    #[cfg(not(feature = "client"))]
+                    let rendered = false;
+                    if !rendered {
+                        let case_tex = TextureKind::MedkitCross as u32;
+                        let red = TextureKind::CrimsonPortal as u32;
+                        let trim = TextureKind::SteelPlates as u32;
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.28, 0.0, -0.22], [0.28, 0.36, 0.22], case_tex, case_tex, trim);
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.14, 0.36, -0.05], [0.14, 0.44, 0.05], trim, trim, trim);
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.045, 0.35, -0.13], [0.045, 0.39, 0.13], red, red, red);
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.13, 0.35, -0.045], [0.13, 0.39, 0.045], red, red, red);
+                    }
                 }
                 PickupKind::Armor => {
                     let arm = TextureKind::ArmorShard as u32;
@@ -3373,18 +3491,40 @@ impl GameWorld {
                     push_rotated_box(&mut verts, &mut idx, p, spin, [-0.09, 0.20, -0.18], [0.09, 0.36, -0.13], core, core, core);
                     push_rotated_box(&mut verts, &mut idx, p, spin, [-0.09, 0.20, 0.13], [0.09, 0.36, 0.18], core, core, core);
                 }
-                PickupKind::Ammo => {
-                    let crate_tex = TextureKind::GruntArmor as u32;
-                    let brass = TextureKind::BrassTrim as u32;
-                    let tip = TextureKind::GoldRune as u32;
-                    // Military ammo box
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.28, 0.0, -0.20], [0.28, 0.30, 0.20], crate_tex, crate_tex, brass);
-                    // Brass reinforcement straps
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [-0.22, -0.01, -0.22], [-0.14, 0.32, 0.22], brass, brass, brass);
-                    push_rotated_box(&mut verts, &mut idx, p, spin, [0.14, -0.01, -0.22], [0.22, 0.32, 0.22], brass, brass, brass);
-                    // Protruding 3D shells / cartridges on top
-                    for sx in [-0.10_f32, 0.0, 0.10] {
-                        push_rotated_box(&mut verts, &mut idx, p, spin, [sx - 0.035, 0.30, -0.06], [sx + 0.035, 0.44, 0.06], brass, tip, brass);
+                PickupKind::Ammo
+                | PickupKind::AmmoShells
+                | PickupKind::AmmoNails
+                | PickupKind::AmmoRockets
+                | PickupKind::AmmoCells => {
+                    #[cfg(feature = "client")]
+                    let rendered = {
+                        use crate::level::quake_assets::ItemModelKind;
+                        let im_kind = match pick.kind {
+                            PickupKind::AmmoShells => ItemModelKind::LargeShell,
+                            PickupKind::AmmoNails => ItemModelKind::LargeNail,
+                            PickupKind::AmmoRockets => ItemModelKind::LargeRocket,
+                            PickupKind::AmmoCells => ItemModelKind::LargeCell,
+                            _ => [
+                                ItemModelKind::SmallShell,
+                                ItemModelKind::SmallNail,
+                                ItemModelKind::SmallRocket,
+                                ItemModelKind::SmallCell,
+                            ][pick_idx % 4],
+                        };
+                        crate::level::quake_assets::push_item_model_mesh(&mut verts, &mut idx, im_kind, p, spin)
+                    };
+                    #[cfg(not(feature = "client"))]
+                    let rendered = false;
+                    if !rendered {
+                        let crate_tex = TextureKind::GruntArmor as u32;
+                        let brass = TextureKind::BrassTrim as u32;
+                        let tip = TextureKind::GoldRune as u32;
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.28, 0.0, -0.20], [0.28, 0.30, 0.20], crate_tex, crate_tex, brass);
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [-0.22, -0.01, -0.22], [-0.14, 0.32, 0.22], brass, brass, brass);
+                        push_rotated_box(&mut verts, &mut idx, p, spin, [0.14, -0.01, -0.22], [0.22, 0.32, 0.22], brass, brass, brass);
+                        for sx in [-0.10_f32, 0.0, 0.10] {
+                            push_rotated_box(&mut verts, &mut idx, p, spin, [sx - 0.035, 0.30, -0.06], [sx + 0.035, 0.44, 0.06], brass, tip, brass);
+                        }
                     }
                 }
                 PickupKind::KeyRed | PickupKind::KeyBlue | PickupKind::KeyGold => {
@@ -5124,5 +5264,76 @@ mod tests {
         assert!(world.enemies[0].is_targetable());
         // Legless waist remains seated cleanly inside liquid surface (1.35 - 0.22 = 1.13)
         assert!((world.enemies[0].render_pos().y - 1.13).abs() < 0.05);
+    }
+
+    #[test]
+    fn rotfish_swims_bites_and_new_quake_pickups_work() {
+        let mut lvl = Level::empty("fish_and_items_test");
+        lvl.add_block([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 0, 0);
+        let water = TextureKind::WaterSurface as u32;
+        lvl.add_block([-8.0, 0.0, -8.0], [8.0, 2.2, 8.0], water, water, water);
+
+        let fid = lvl.alloc_id();
+        lvl.enemies.push(crate::level::EnemySpawn {
+            id: fid,
+            position: [0.0, 0.8, -4.5],
+            yaw: 0.0,
+            kind: EnemyKind::Fish,
+        });
+        for (i, kind) in [
+            PickupKind::HealthSmall,
+            PickupKind::MegaHealth,
+            PickupKind::AmmoShells,
+            PickupKind::AmmoNails,
+            PickupKind::AmmoRockets,
+            PickupKind::AmmoCells,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pid = lvl.alloc_id();
+            lvl.pickups.push(crate::level::PickupSpawn {
+                id: pid,
+                position: [12.0 + i as f32 * 2.5, 0.5, 12.0],
+                kind,
+            });
+        }
+
+        let mut world = GameWorld::from_level(&lvl, Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(world.enemies[0].hp, 65);
+        assert_eq!(world.enemies[0].in_liquid_tex, Some(water));
+        assert!(world.enemies[0].is_targetable());
+
+        // Step while player floats near water center -> Rotfish swims closer beneath surface & bites
+        let mut took_bite = false;
+        for _ in 0..45 {
+            let ev = world.step(&lvl, PlayerInput::default(), 0.0, false, false, 0.05);
+            took_bite |= ev.player_hurt;
+        }
+        assert!(took_bite || world.hp < 100, "Rotfish should swim in water and bite nearby player");
+        assert!(
+            world.enemies[0].position.y <= 2.2,
+            "Rotfish must stay submerged below water surface, got y={:.2}",
+            world.enemies[0].position.y
+        );
+
+        let (v, i) = world.build_dynamic_mesh(&lvl);
+        assert!(!v.is_empty() && !i.is_empty());
+
+        // Verify new ammo and megahealth pickups apply expected bonuses
+        world.hp = 80;
+        let shells0 = world.ammo_shells;
+        let nails0 = world.ammo_nails;
+        let rockets0 = world.ammo_rockets;
+        let cells0 = world.ammo_cells;
+        for k in 0..6 {
+            world.player.center = Vec3::new(12.0 + k as f32 * 2.5, 0.9, 12.0);
+            world.step(&lvl, PlayerInput::default(), 0.0, false, false, 1.0 / 60.0);
+        }
+        assert_eq!(world.hp, 190, "HealthSmall (+10) + MegaHealth (+100) from 80 -> 190");
+        assert_eq!(world.ammo_shells, shells0 + 16);
+        assert_eq!(world.ammo_nails, nails0 + 40);
+        assert_eq!(world.ammo_rockets, rockets0 + 6);
+        assert_eq!(world.ammo_cells, cells0 + 8);
     }
 }

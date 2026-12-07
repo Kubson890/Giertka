@@ -916,6 +916,7 @@ pub fn draw_ortho_canvas(
             crate::level::EnemyKind::Enforcer => (6.5, egui::Color32::from_rgb(75, 210, 245)),
             crate::level::EnemyKind::Cyborg => (8.0, egui::Color32::from_rgb(180, 120, 255)),
             crate::level::EnemyKind::Titan => (10.5, egui::Color32::from_rgb(255, 200, 60)),
+            crate::level::EnemyKind::Fish => (5.5, egui::Color32::from_rgb(65, 215, 190)),
         };
         painter.circle_filled(ep, rad, col);
         painter.circle_stroke(
@@ -929,9 +930,14 @@ pub fn draw_ortho_canvas(
     for p in &level.pickups {
         let pp = topdown.world3_to_screen(rect, plane, p.position);
         let col = match p.kind {
-            PickupKind::Health => egui::Color32::from_rgb(255, 75, 95),
+            PickupKind::Health | PickupKind::HealthSmall => egui::Color32::from_rgb(255, 75, 95),
+            PickupKind::MegaHealth => egui::Color32::from_rgb(255, 215, 65),
             PickupKind::Armor => egui::Color32::from_rgb(75, 190, 255),
-            PickupKind::Ammo => egui::Color32::from_rgb(245, 210, 65),
+            PickupKind::Ammo
+            | PickupKind::AmmoShells
+            | PickupKind::AmmoNails
+            | PickupKind::AmmoRockets
+            | PickupKind::AmmoCells => egui::Color32::from_rgb(245, 210, 65),
             PickupKind::WeaponShotgun => egui::Color32::from_rgb(255, 165, 75),
             PickupKind::WeaponNailgun => egui::Color32::from_rgb(245, 200, 95),
             PickupKind::WeaponRocketLauncher => egui::Color32::from_rgb(255, 95, 55),

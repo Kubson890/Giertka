@@ -2651,6 +2651,7 @@ pub enum EnemyArmPose {
     DropTPose,
     CannonRightArm,
     ChthonClaws,
+    FishSwim,
 }
 
 #[derive(Debug, Clone)]
@@ -2661,8 +2662,8 @@ pub struct GlbEnemyModel {
     pub arm_pose: EnemyArmPose,
 }
 
-static ENEMY_MODELS: OnceLock<[Option<GlbEnemyModel>; 7]> = OnceLock::new();
-static ENEMY_TEX_INDICES: [AtomicU32; 7] = [
+static ENEMY_MODELS: OnceLock<[Option<GlbEnemyModel>; 8]> = OnceLock::new();
+static ENEMY_TEX_INDICES: [AtomicU32; 8] = [
     AtomicU32::new(13),
     AtomicU32::new(14),
     AtomicU32::new(48),
@@ -2670,6 +2671,7 @@ static ENEMY_TEX_INDICES: [AtomicU32; 7] = [
     AtomicU32::new(57),
     AtomicU32::new(54),
     AtomicU32::new(55),
+    AtomicU32::new(13),
 ];
 
 struct EnemyGlbSpec {
@@ -2764,7 +2766,7 @@ fn load_enemy_model_from_spec(spec: &EnemyGlbSpec) -> Option<GlbEnemyModel> {
     })
 }
 
-fn cached_enemy_models() -> &'static [Option<GlbEnemyModel>; 7] {
+fn cached_enemy_models() -> &'static [Option<GlbEnemyModel>; 8] {
     ENEMY_MODELS.get_or_init(|| {
         let specs = enemy_specs();
         [
@@ -2775,6 +2777,7 @@ fn cached_enemy_models() -> &'static [Option<GlbEnemyModel>; 7] {
             load_enemy_model_from_spec(&specs[4]),
             load_enemy_model_from_spec(&specs[5]),
             load_enemy_model_from_spec(&specs[6]),
+            super::quake_assets::load_fish_enemy_model(),
         ]
     })
 }
@@ -2823,6 +2826,20 @@ pub fn push_glb_enemy_mesh(
             .map(|a| a.load(Ordering::Relaxed))
             .unwrap_or(13)
     };
+    if em.arm_pose == EnemyArmPose::FishSwim {
+        super::quake_assets::push_fish_enemy_mesh(
+            verts,
+            idx,
+            em,
+            feet_pos,
+            yaw,
+            walk_phase,
+            moving,
+            attack_pulse,
+            tex_idx,
+        );
+        return true;
+    }
     let amp = if moving { 1.0 } else { 0.0 };
     let swing = walk_phase.sin() * 0.18 * amp;
     let stride = walk_phase.sin() * 0.56 * amp;
@@ -2853,7 +2870,7 @@ pub fn push_glb_enemy_mesh(
                 * Quat::from_rotation_z(0.22 + swing * 0.4);
             (ra, Quat::IDENTITY, la, Quat::IDENTITY)
         }
-        EnemyArmPose::Natural => {
+        EnemyArmPose::Natural | EnemyArmPose::FishSwim => {
             let ra = Quat::from_rotation_x(swing * 0.8 + atk * 0.32);
             let rf = Quat::from_rotation_x((atk * 0.25).min(0.6));
             let la = Quat::from_rotation_x(-swing * 0.8 + atk * 0.32);

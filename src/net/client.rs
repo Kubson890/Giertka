@@ -510,6 +510,8 @@ impl MpClient {
             e.attack_anim_timer = (e.attack_anim_timer - dt).max(0.0);
             if e.alive && (e.velocity.x.abs() + e.velocity.z.abs() > 0.25) {
                 e.walk_phase = (e.walk_phase + dt * 7.2) % std::f32::consts::TAU;
+            } else if e.alive && e.kind == crate::level::EnemyKind::Fish {
+                e.walk_phase = (e.walk_phase + dt * 2.6) % std::f32::consts::TAU;
             }
         }
 

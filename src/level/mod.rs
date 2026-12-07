@@ -1,5 +1,7 @@
 #[cfg(feature = "client")]
 pub mod glb;
+#[cfg(feature = "client")]
+pub mod quake_assets;
 pub mod textures;
 
 use bytemuck::{Pod, Zeroable};
@@ -608,10 +610,11 @@ pub enum EnemyKind {
     Enforcer,
     Cyborg,
     Titan,
+    Fish,
 }
 
 impl EnemyKind {
-    pub const ALL: [EnemyKind; 7] = [
+    pub const ALL: [EnemyKind; 8] = [
         EnemyKind::Grunt,
         EnemyKind::Fiend,
         EnemyKind::Ogre,
@@ -619,6 +622,7 @@ impl EnemyKind {
         EnemyKind::Enforcer,
         EnemyKind::Cyborg,
         EnemyKind::Titan,
+        EnemyKind::Fish,
     ];
 
     pub fn label(self) -> &'static str {
@@ -630,6 +634,7 @@ impl EnemyKind {
             EnemyKind::Enforcer => "Komandos (520 HP)",
             EnemyKind::Cyborg => "Cyborg (780 HP)",
             EnemyKind::Titan => "Chthon (Wodny Boss, 1150 HP)",
+            EnemyKind::Fish => "Rotfish (Ryba, 65 HP)",
         }
     }
 
@@ -642,6 +647,7 @@ impl EnemyKind {
             EnemyKind::Enforcer => 4,
             EnemyKind::Cyborg => 5,
             EnemyKind::Titan => 6,
+            EnemyKind::Fish => 7,
         }
     }
 
@@ -654,6 +660,7 @@ impl EnemyKind {
             EnemyKind::Enforcer => 520,
             EnemyKind::Cyborg => 780,
             EnemyKind::Titan => 1150,
+            EnemyKind::Fish => 65,
         }
     }
 }
@@ -702,8 +709,14 @@ pub struct DestructibleSpawn {
 pub enum PickupKind {
     #[default]
     Health,
+    HealthSmall,
+    MegaHealth,
     Armor,
     Ammo,
+    AmmoShells,
+    AmmoNails,
+    AmmoRockets,
+    AmmoCells,
     WeaponShotgun,
     WeaponNailgun,
     WeaponRocketLauncher,
@@ -716,10 +729,16 @@ pub enum PickupKind {
 }
 
 impl PickupKind {
-    pub const ALL: [PickupKind; 12] = [
+    pub const ALL: [PickupKind; 18] = [
         PickupKind::Health,
+        PickupKind::HealthSmall,
+        PickupKind::MegaHealth,
         PickupKind::Armor,
         PickupKind::Ammo,
+        PickupKind::AmmoShells,
+        PickupKind::AmmoNails,
+        PickupKind::AmmoRockets,
+        PickupKind::AmmoCells,
         PickupKind::WeaponShotgun,
         PickupKind::WeaponNailgun,
         PickupKind::WeaponRocketLauncher,
@@ -734,8 +753,14 @@ impl PickupKind {
     pub fn label(self) -> &'static str {
         match self {
             PickupKind::Health => "Apteczka (+25 HP)",
+            PickupKind::HealthSmall => "Mała apteczka (+10 HP)",
+            PickupKind::MegaHealth => "Mega Apteczka (+100 HP)",
             PickupKind::Armor => "Pancerz (+25 AP)",
-            PickupKind::Ammo => "Amunicja",
+            PickupKind::Ammo => "Amunicja (Uniwersalna)",
+            PickupKind::AmmoShells => "Amunicja: Naboje Shell (+16)",
+            PickupKind::AmmoNails => "Amunicja: Gwoździe Nail (+40)",
+            PickupKind::AmmoRockets => "Amunicja: Rakiety (+6)",
+            PickupKind::AmmoCells => "Amunicja: Ogniwa Cell (+8)",
             PickupKind::WeaponShotgun => "Broń: Shotgun",
             PickupKind::WeaponNailgun => "Broń: Nailgun",
             PickupKind::WeaponRocketLauncher => "Broń: Rocket Launcher",
